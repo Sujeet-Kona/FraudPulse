@@ -101,11 +101,23 @@ class RiskForgeContractTests(unittest.TestCase):
             validate_transaction_envelope(event)
 
     def test_rejects_blank_identifiers(self):
-        for field, value in (("TransactionID", "  "), ("card1", " ")):
+        event = valid_event()
+        event["transaction"]["TransactionID"] = "  "
+        with self.assertRaises(ContractError):
+            validate_transaction_envelope(event)
+
+    def test_rejects_non_integer_card1(self):
+        for value in ("123456", 123456.0, True):
             event = valid_event()
-            event["transaction"][field] = value
-            with self.subTest(field=field), self.assertRaises(ContractError):
+            event["transaction"]["card1"] = value
+            with self.subTest(value=value), self.assertRaises(ContractError):
                 validate_transaction_envelope(event)
+
+    def test_rejects_extra_envelope_fields(self):
+        event = valid_event()
+        event["producer"] = "untrusted"
+        with self.assertRaises(ContractError):
+            validate_transaction_envelope(event)
 
 
 if __name__ == "__main__":
