@@ -56,8 +56,8 @@ The example values are illustrative only; they are not a training row, a product
 
 RiskForge computes behavioral features from prior transactions keyed by `card1` and by the pair `(addr1, addr2)`. A compatible Redis representation can use sorted sets:
 
-- `riskforge:history:card1:{card1}`
-- `riskforge:history:address:{addr1}:{addr2}`
+- `riskforge:v1:card1:{card1}`
+- `riskforge:v1:address:{addr1}:{addr2}`
 
 Each sorted-set score is `TransactionDT`; each member is a serialized history row containing `TransactionID`, `TransactionDT`, `TransactionAmt`, `card1`, `addr1` and `addr2`.
 
@@ -66,9 +66,9 @@ For a current timestamp `t`, fetch only rows with:
 - `t - 86400 < TransactionDT < t` for the 24-hour feature window.
 - The feature builder then derives the 1-hour subset using its own locked boundary semantics.
 
-The upper bound must be exclusive. All transactions with the same `TransactionDT` must be scored before any of them is inserted into history. This is essential: arrival order must not let one same-timestamp transaction influence another.
+The upper bound must be exclusive. FraudPulse may persist a scored event before a later event with the same timestamp arrives, but the exclusive upper bound ensures that event is still excluded from the later event's history. Arrival order therefore cannot let one same-timestamp transaction influence another.
 
-After scoring, insert the current transaction into the relevant history sets. History retention and cleanup must preserve all records that can affect the next score. Redis key construction must handle missing address values without collapsing unrelated entities into one key.
+After successful scoring, FraudPulse inserts the current transaction into the relevant history sets before publishing the scored output. Redis sorted-set writes are idempotent for the same serialized transaction. If output publication fails and Kafka redelivers the input, the strict timestamp bound excludes the current event from its own history. History retention and cleanup must preserve all records that can affect the next score. Redis key construction must handle missing address values without collapsing unrelated entities into one key.
 
 ## Decision response
 
@@ -101,7 +101,7 @@ The original generator emits a different synthetic schema and does not contain t
 
 ## Implementation status
 
-The following integration path is now present on `integration/riskforge-ml`:
+The following integration path is present on `main`:
 
 - `services/riskforge_contract.py` validates the versioned event envelope and rejects unknown fields, invalid types and non-finite values.
 - `rust-detector/src/main.rs` consumes the raw Kafka topic, retrieves card/address history from Redis, deduplicates the union by transaction ID, and uses an exclusive current-timestamp upper bound.
@@ -113,4 +113,4 @@ The following integration path is now present on `integration/riskforge-ml`:
 
 The original reference engine's source is not copied; its topology is used as a design reference. The original synthetic generator is intentionally not wired into this pipeline because it does not produce the RiskForge event schema.
 
-**Not yet verified:** Docker image builds, the current CI run, model artifact loading in the container, migrations, live Redis/Kafka behavior, and end-to-end inference using a valid source event. The dead-letter path and retry ordering have unit/CI coverage for pure validation and encoding helpers, but still require a live broker integration test. Same-timestamp exclusion is implemented through the exclusive Redis query bound; it still needs a dedicated integration regression test. This branch must not be described as deployment-ready until those checks pass.
+**Verified in GitHub Actions:** Python contract tests, Rust `cargo check`, Rust unit tests, and Docker Compose configuration validation passed on the reliability-hardening commit. **Not yet verified:** Docker image builds, model artifact loading in the container, migrations, live Redis/Kafka behavior, and end-to-end inference using a valid source event. The dead-letter path and retry ordering have unit/CI coverage for pure validation and encoding helpers, but still require a live broker integration test. Same-timestamp exclusion is implemented through the exclusive Redis query bound; it still needs a dedicated integration regression test. This project must not be described as deployment-ready until those checks pass.
