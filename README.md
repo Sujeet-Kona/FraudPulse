@@ -59,10 +59,10 @@ Input Kafka values must use this JSON envelope:
 2. It validates the versioned event contract.
 3. It loads the preceding 24 hours from Redis sorted sets keyed by card and address, excludes the current timestamp, and deduplicates by transaction ID.
 4. It sends the current transaction and prior history to RiskForge `POST /v1/risk/score`.
-5. It publishes the original event plus the complete RiskForge response under `risk_assessment` to `processed-transactions`.
-6. It persists the transaction into Redis history, publishes the scored event, and commits the Kafka offset. Malformed JSON or contract-invalid events are published to `fraudpulse-dead-letter` with source topic/partition/offset, a reason, and the original bytes hex-encoded; the input offset is committed only after the DLQ publish succeeds.
+5. It persists the scored transaction into Redis history using idempotent sorted-set writes. The strict timestamp bound prevents a retry from seeing the current event as its own history.
+6. It publishes the original event plus the complete RiskForge response under `risk_assessment` to `processed-transactions`, then commits the Kafka offset. Malformed JSON or contract-invalid events are published to `fraudpulse-dead-letter` with source topic/partition/offset, a reason, and the original bytes hex-encoded; the input offset is committed only after the DLQ publish succeeds.
 
-RiskForge remains responsible for its exact feature builder, calibrated probability, policy and explanation. Inference failures do not produce a fabricated ALLOW decision or commit the consumed Kafka message. A stable `Idempotency-Key` is sent for retry-safe scoring.
+RiskForge remains responsible for its exact feature builder, calibrated probability, policy and explanation. Inference failures do not produce a fabricated ALLOW decision or commit the consumed Kafka message. A stable `Idempotency-Key` is sent for retry-safe scoring. If output publication succeeds but the input-offset commit fails, Kafka may redeliver the event and the output may be duplicated; downstream consumers should deduplicate using the transaction key. FraudPulse does not claim exactly-once delivery.
 
 ## Local setup
 
@@ -82,8 +82,8 @@ The reference generator emits a different synthetic schema and must not be used 
 
 ## Verification status
 
-The dependency-free Python contract tests have passed in GitHub Actions. The Rust detector's `cargo check` and `cargo test` have also passed on an earlier integration commit; the newest metrics-enabled revision is being rechecked.
+The dependency-free Python contract tests, Rust `cargo check`, Rust unit tests, and Docker Compose configuration validation passed in GitHub Actions on the reliability-hardening commit.
 
-The following have **not** yet been verified: Docker image builds, Compose startup, artifact loading and hash validation in-container, database migrations, live RiskForge inference parity, Redis time-window behavior against a running Redis instance, and end-to-end Kafka processing. Do not treat this branch as deployment-ready until these checks pass.
+The following have **not** yet been verified: Docker image builds, Compose startup, artifact loading and hash validation in-container, database migrations, live RiskForge inference parity, Redis time-window behavior against a running Redis instance, and end-to-end Kafka processing. Do not treat the project as deployment-ready until these checks pass.
 
 See [docs/transaction-contract.md](docs/transaction-contract.md) for the detailed event contract and implementation notes.
