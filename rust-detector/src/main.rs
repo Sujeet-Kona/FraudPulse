@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use rdkafka::{
     config::ClientConfig,
     consumer::{CommitMode, Consumer, StreamConsumer},
-    message::Message,
+    message::{Message, BorrowedMessage},
     producer::{FutureProducer, FutureRecord},
 };
 use redis::AsyncCommands;
@@ -16,6 +16,7 @@ use warp::Filter;
 lazy_static! {
     static ref TX_RECEIVED: Counter = register_counter!("transactions_received_total", "Transactions consumed from Kafka").unwrap();
     static ref TX_SCORED: Counter = register_counter!("transactions_scored_total", "Transactions successfully scored by RiskForge").unwrap();
+    static ref TX_DEAD_LETTERED: Counter = register_counter!("transactions_dead_lettered_total", "Malformed input events successfully isolated in the dead-letter topic").unwrap();
     static ref DECISIONS: IntCounterVec = register_int_counter_vec!("risk_decisions_total", "RiskForge decisions by band", &["decision"]).unwrap();
     static ref PROCESSING_TIME: Histogram = register_histogram!("transaction_processing_seconds", "End-to-end detector processing time").unwrap();
 }
@@ -129,6 +130,41 @@ async fn store_history(conn: &mut redis::aio::Connection, tx: &Map<String, Value
     Ok(())
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+async fn dead_letter(
+    producer: &FutureProducer,
+    consumer: &StreamConsumer,
+    message: &BorrowedMessage<'_>,
+    topic: &str,
+    payload: &[u8],
+    reason: &str,
+) -> Result<()> {
+    let record = json!({
+        "source_topic": message.topic(),
+        "source_partition": message.partition(),
+        "source_offset": message.offset(),
+        "error": reason,
+        "raw_payload_hex": hex_encode(payload),
+    });
+    let encoded = serde_json::to_vec(&record)?;
+    producer.send(
+        FutureRecord::to(topic).key("invalid-event").payload(&encoded),
+        Duration::from_secs(5),
+    ).await.map_err(|(error, _)| anyhow!("dead-letter publish failed: {error}"))?;
+    consumer.commit_message(message, CommitMode::Sync)?;
+    TX_DEAD_LETTERED.inc();
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let metrics_route = warp::path("metrics").map(|| {
@@ -142,6 +178,7 @@ async fn main() -> Result<()> {
     let broker = env::var("KAFKA_BROKER").unwrap_or_else(|_| "redpanda:9092".into());
     let input = env::var("KAFKA_TOPIC").unwrap_or_else(|_| "raw-transactions".into());
     let output = env::var("OUT_TOPIC").unwrap_or_else(|_| "processed-transactions".into());
+    let dead_letter_topic = env::var("DLQ_TOPIC").unwrap_or_else(|_| "fraudpulse-dead-letter".into());
     let redis_url = env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379/".into());
     let riskforge_url = env::var("RISKFORGE_URL").unwrap_or_else(|_| "http://riskforge:8000/v1/risk/score".into());
 
@@ -157,19 +194,30 @@ async fn main() -> Result<()> {
     let producer: FutureProducer = ClientConfig::new().set("bootstrap.servers", &broker).create()?;
     consumer.subscribe(&[&input])?;
 
-    eprintln!("FraudPulse detector started: {input} -> {output}");
+    eprintln!("FraudPulse detector started: {input} -> {output}; malformed events -> {dead_letter_topic}");
     loop {
         let message = consumer.recv().await?;
         let started = Instant::now();
         TX_RECEIVED.inc();
-        let payload = message.payload().ok_or_else(|| anyhow!("empty Kafka payload"))?;
-        let event: Value = serde_json::from_slice(payload).context("invalid JSON event")?;
-        let tx = validate_event(&event)?;
+        let payload = message.payload().unwrap_or_default();
+        let event: Value = match serde_json::from_slice(payload) {
+            Ok(event) => event,
+            Err(error) => {
+                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload, &format!("invalid JSON: {error}")).await?;
+                continue;
+            }
+        };
+        let tx = match validate_event(&event) {
+            Ok(tx) => tx,
+            Err(error) => {
+                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload, &error.to_string()).await?;
+                continue;
+            }
+        };
         let history = load_history(&mut redis_conn, tx).await?;
         let request = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
         let key = required_str(&Value::Object(tx.clone()), "TransactionID")?.to_owned();
 
-        // Do not acknowledge an input event when inference or output publication fails.
         let idempotency_key = format!("fraudpulse-{}", key);
         let response = http.post(&riskforge_url)
             .header("Idempotency-Key", idempotency_key)
@@ -185,18 +233,97 @@ async fn main() -> Result<()> {
         if !["ALLOW", "REVIEW", "BLOCK"].contains(&decision) {
             return Err(anyhow!("RiskForge returned an unknown decision band"));
         }
-        TX_SCORED.inc();
-        DECISIONS.with_label_values(&[decision]).inc();
+
+        // Redis ZADD is idempotent for this serialized member. Persist history
+        // before publishing so a Redis failure cannot follow a visible output.
+        // If output publication fails, a retry excludes this event by the
+        // strict TransactionDT upper bound and safely repeats the same ZADD.
+        store_history(&mut redis_conn, tx).await?;
+
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
         producer.send(
             FutureRecord::to(&output).key(&key).payload(&serde_json::to_vec(&result)?),
             Duration::from_secs(5),
-        ).await.map_err(|(e, _)| anyhow!("Kafka output publish failed: {e}"))?;
+        ).await.map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
 
-        // Update both entity histories only after a successful score and output.
-        store_history(&mut redis_conn, tx).await?;
+        TX_SCORED.inc();
+        DECISIONS.with_label_values(&[decision]).inc();
         PROCESSING_TIME.observe(started.elapsed().as_secs_f64());
         consumer.commit_message(&message, CommitMode::Sync)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn valid_event() -> Value {
+        json!({
+            "schema_version": SCHEMA_VERSION,
+            "transaction": {
+                "TransactionID": "txn-1",
+                "TransactionDT": 1700000000_i64,
+                "TransactionAmt": 125.50,
+                "card1": 123456_i64,
+                "addr1": 315.0,
+                "addr2": 87.0,
+                "ProductCD": "W",
+                "card6": "debit",
+                "D2": null
+            }
+        })
+    }
+
+    #[test]
+    fn accepts_valid_event_and_preserves_nulls() {
+        let event = valid_event();
+        let tx = validate_event(&event).expect("valid event");
+        assert_eq!(tx["TransactionID"], "txn-1");
+        assert!(tx["D2"].is_null());
+    }
+
+    #[test]
+    fn rejects_unknown_transaction_fields() {
+        let mut event = valid_event();
+        event["transaction"]["is_fraud"] = json!(1);
+        assert!(validate_event(&event).unwrap_err().to_string().contains("unknown transaction field"));
+    }
+
+    #[test]
+    fn rejects_wrong_schema_and_extra_envelope_fields() {
+        let mut event = valid_event();
+        event["schema_version"] = json!("v0");
+        assert!(validate_event(&event).is_err());
+        let mut event = valid_event();
+        event["producer"] = json!("untrusted");
+        assert!(validate_event(&event).is_err());
+    }
+
+    #[test]
+    fn rejects_non_integer_card_key_and_negative_amount() {
+        let mut event = valid_event();
+        event["transaction"]["card1"] = json!(123456.0);
+        assert!(validate_event(&event).is_err());
+        let mut event = valid_event();
+        event["transaction"]["TransactionAmt"] = json!(-1.0);
+        assert!(validate_event(&event).is_err());
+    }
+
+    #[test]
+    fn missing_address_does_not_create_shared_address_key() {
+        let mut event = valid_event();
+        event["transaction"]["addr1"] = Value::Null;
+        event["transaction"]["addr2"] = Value::Null;
+        let tx = validate_event(&event).expect("valid event");
+        let keys = redis_keys(tx);
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].starts_with("riskforge:v1:card1:"));
+    }
+
+    #[test]
+    fn dead_letter_payload_encoding_preserves_arbitrary_bytes() {
+        assert_eq!(hex_encode(&[0x00, 0x7f, 0x80, 0xff]), "007f80ff");
     }
 }
