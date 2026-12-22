@@ -60,7 +60,7 @@ Input Kafka values must use this JSON envelope:
 3. It loads the preceding 24 hours from Redis sorted sets keyed by card and address, excludes the current timestamp, and deduplicates by transaction ID.
 4. It sends the current transaction and prior history to RiskForge `POST /v1/risk/score`.
 5. It publishes the original event plus the complete RiskForge response under `risk_assessment` to `processed-transactions`.
-6. It persists the transaction into Redis history and commits the Kafka offset.
+6. It persists the transaction into Redis history, publishes the scored event, and commits the Kafka offset. Malformed JSON or contract-invalid events are published to `fraudpulse-dead-letter` with source topic/partition/offset, a reason, and the original bytes hex-encoded; the input offset is committed only after the DLQ publish succeeds.
 
 RiskForge remains responsible for its exact feature builder, calibrated probability, policy and explanation. Inference failures do not produce a fabricated ALLOW decision or commit the consumed Kafka message. A stable `Idempotency-Key` is sent for retry-safe scoring.
 

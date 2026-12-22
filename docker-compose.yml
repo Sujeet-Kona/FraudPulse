@@ -77,6 +77,7 @@ services:
       KAFKA_BROKER: redpanda:9092
       KAFKA_TOPIC: raw-transactions
       OUT_TOPIC: processed-transactions
+      DLQ_TOPIC: fraudpulse-dead-letter
       REDIS_URL: redis://redis:6379/
       RISKFORGE_URL: http://riskforge:8000/v1/risk/score
     depends_on:
