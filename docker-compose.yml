@@ -54,6 +54,7 @@ services:
         RISKFORGE_REF: 86a6510219bae7b9b3ea2782c7a14f99243ec8c8
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-riskforge}:${POSTGRES_PASSWORD:-riskforge}@riskforge-db:5432/${POSTGRES_DB:-riskforge}
+      RISKFORGE_ARTIFACT_SHA256: b6dd06fd9b5770e74ab1f02415a93c74ba2cbb3b7c4ab97aa3f66123959f77ca
     volumes:
       - ./artifacts/serving/riskforge_serving_artifact.joblib:/opt/riskforge/artifacts/serving/riskforge_serving_artifact.joblib:ro
     depends_on:
