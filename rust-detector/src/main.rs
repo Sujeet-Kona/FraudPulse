@@ -8,7 +8,17 @@ use rdkafka::{
 use redis::AsyncCommands;
 use reqwest::Client;
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, env, time::Duration};
+use std::{collections::BTreeMap, env, time::{Duration, Instant}};
+use lazy_static::lazy_static;
+use prometheus::{register_counter, register_histogram, register_int_counter_vec, Counter, Encoder, Histogram, IntCounterVec, TextEncoder};
+use warp::Filter;
+
+lazy_static! {
+    static ref TX_RECEIVED: Counter = register_counter!("transactions_received_total", "Transactions consumed from Kafka").unwrap();
+    static ref TX_SCORED: Counter = register_counter!("transactions_scored_total", "Transactions successfully scored by RiskForge").unwrap();
+    static ref DECISIONS: IntCounterVec = register_int_counter_vec!("risk_decisions_total", "RiskForge decisions by band", &["decision"]).unwrap();
+    static ref PROCESSING_TIME: Histogram = register_histogram!("transaction_processing_seconds", "End-to-end detector processing time").unwrap();
+}
 
 const SCHEMA_VERSION: &str = "riskforge-transaction-v1";
 const HISTORY_SECONDS: i64 = 86_400;
@@ -121,6 +131,14 @@ async fn store_history(conn: &mut redis::aio::Connection, tx: &Map<String, Value
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let metrics_route = warp::path("metrics").map(|| {
+        let encoder = TextEncoder::new();
+        let mut buffer = Vec::new();
+        encoder.encode(&prometheus::gather(), &mut buffer).expect("encode Prometheus metrics");
+        String::from_utf8(buffer).expect("Prometheus metrics are UTF-8")
+    });
+    tokio::spawn(warp::serve(metrics_route).run(([0, 0, 0, 0], 8001)));
+
     let broker = env::var("KAFKA_BROKER").unwrap_or_else(|_| "redpanda:9092".into());
     let input = env::var("KAFKA_TOPIC").unwrap_or_else(|_| "raw-transactions".into());
     let output = env::var("OUT_TOPIC").unwrap_or_else(|_| "processed-transactions".into());
@@ -142,6 +160,8 @@ async fn main() -> Result<()> {
     eprintln!("FraudPulse detector started: {input} -> {output}");
     loop {
         let message = consumer.recv().await?;
+        let started = Instant::now();
+        TX_RECEIVED.inc();
         let payload = message.payload().ok_or_else(|| anyhow!("empty Kafka payload"))?;
         let event: Value = serde_json::from_slice(payload).context("invalid JSON event")?;
         let tx = validate_event(&event)?;
@@ -160,6 +180,13 @@ async fn main() -> Result<()> {
             return Err(anyhow!("RiskForge returned HTTP {}", response.status()));
         }
         let assessment: Value = response.json().await.context("invalid RiskForge response")?;
+        let decision = assessment.get("decision").and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("RiskForge response omitted decision"))?;
+        if !["ALLOW", "REVIEW", "BLOCK"].contains(&decision) {
+            return Err(anyhow!("RiskForge returned an unknown decision band"));
+        }
+        TX_SCORED.inc();
+        DECISIONS.with_label_values(&[decision]).inc();
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
         producer.send(
@@ -169,6 +196,7 @@ async fn main() -> Result<()> {
 
         // Update both entity histories only after a successful score and output.
         store_history(&mut redis_conn, tx).await?;
+        PROCESSING_TIME.observe(started.elapsed().as_secs_f64());
         consumer.commit_message(&message, CommitMode::Sync)?;
     }
 }
