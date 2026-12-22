@@ -94,10 +94,8 @@ def validate_transaction_envelope(payload: Any) -> dict[str, Any]:
         raise ContractError("TransactionAmt must be non-negative")
 
     card1 = transaction["card1"]
-    if isinstance(card1, bool) or not isinstance(card1, (str, int)):
-        raise ContractError("card1 must be a string or integer")
-    if isinstance(card1, str) and not card1.strip():
-        raise ContractError("card1 must not be empty")
+    if isinstance(card1, bool) or not isinstance(card1, int):
+        raise ContractError("card1 must be an integer, matching RiskForge's request schema")
 
     for field in OPTIONAL_CATEGORICAL_FIELDS:
         if field in transaction and transaction[field] is not None:
