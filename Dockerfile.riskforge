@@ -19,4 +19,4 @@ RUN git init \
 RUN pip install --no-cache-dir -r requirements.txt
 
 EXPOSE 8000
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "set -eu; test -n \"$RISKFORGE_ARTIFACT_SHA256\"; actual=$(sha256sum artifacts/serving/riskforge_serving_artifact.joblib | cut -d ' ' -f1); test \"$actual\" = \"$RISKFORGE_ARTIFACT_SHA256\" || { echo 'RiskForge artifact SHA-256 mismatch; refusing to start'; exit 1; }; alembic upgrade head; uvicorn app.main:app --host 0.0.0.0 --port 8000"]
