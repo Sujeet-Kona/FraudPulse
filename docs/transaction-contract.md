@@ -98,3 +98,22 @@ A failed ML request is an error / unavailable decision, not an `ALLOW`. Existing
 ## Important limitation
 
 The original generator emits a different synthetic schema and does not contain these RiskForge fields. It cannot become a valid RiskForge data source by assigning random values to the missing columns. A generator change must use a clearly labeled, valid fixture source or a documented synthetic distribution; synthetic demo results must not be presented as IEEE-CIS evaluation results.
+
+## Implementation status
+
+The transport-envelope validator is now implemented in
+`services/riskforge_contract.py`. It enforces the envelope version, required
+identifiers, allowed field set, numeric finiteness and basic value constraints.
+The accompanying unit tests are in `tests/test_riskforge_contract.py`.
+
+This is only the boundary-validation layer. The following contract behavior
+remains unimplemented and must not be treated as verified:
+
+- Redis history retrieval, deduplication, retention and same-timestamp batching.
+- Exact 1-hour and 24-hour feature-window parity with RiskForge.
+- Artifact compatibility checks and actual model inference.
+- Frozen policy evaluation and explanation parity.
+- Kafka/Rust integration and fail-closed handling of ML service failures.
+- End-to-end and offline/API parity tests using the real serving artifact.
+
+No default or synthetic feature values are introduced by the validator.
