@@ -1,6 +1,6 @@
 # Streaming transaction contract
 
-**Status:** implemented in the integration branch; runtime compatibility is pending CI and end-to-end verification.
+**Status:** integration code is on `main`; runtime compatibility is pending Docker image and end-to-end verification.
 **Compatibility target:** RiskForge feature contract `behavioral-v1`.
 
 This document defines the minimum event and state contract needed to connect the existing stream processor to RiskForge without replacing the service topology.
@@ -107,7 +107,7 @@ The following integration path is present on `main`:
 - `rust-detector/src/main.rs` consumes the raw Kafka topic, retrieves card/address history from Redis, deduplicates the union by transaction ID, and uses an exclusive current-timestamp upper bound.
 - The detector calls the RiskForge `POST /v1/risk/score` endpoint with the current event and prior history. RiskForge remains the authority for the 28-feature builder, calibration, policy and TreeSHAP explanation.
 - The detector persists the scored transaction to Redis before publishing the complete score response. Redis sorted-set writes are idempotent for the same serialized transaction; retries continue to exclude the current timestamp from their own history. The Kafka offset is committed only after output publication succeeds.
-- Malformed JSON and contract-invalid events are published to `fraudpulse-dead-letter` with source coordinates, an error reason, and the original payload hex-encoded. Their source offsets are committed only after the dead-letter publish succeeds.
+- Malformed JSON, contract-invalid events, and RiskForge HTTP 4xx request rejections are published to `fraudpulse-dead-letter` with source coordinates, an error reason, and the original payload hex-encoded. Their source offsets are committed only after the dead-letter publish succeeds. RiskForge 5xx responses and transport failures remain uncommitted for retry.
 - RiskForge requests carry a stable `Idempotency-Key`; the mounted artifact is SHA-256 checked before the RiskForge API starts.
 - `docker-compose.yml` defines Redpanda, Redis, PostgreSQL, RiskForge and the Rust detector. RiskForge source is pinned to the owner's repository commit in `Dockerfile.riskforge`.
 
