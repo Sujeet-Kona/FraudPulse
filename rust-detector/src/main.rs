@@ -147,7 +147,7 @@ async fn main() -> Result<()> {
         let tx = validate_event(&event)?;
         let history = load_history(&mut redis_conn, tx).await?;
         let request = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
-        let key = required_str(&Value::Object(tx.clone()), "TransactionID")?;
+        let key = required_str(&Value::Object(tx.clone()), "TransactionID")?.to_owned();
 
         // Do not acknowledge an input event when inference or output publication fails.
         let idempotency_key = format!("fraudpulse-{}", key);
@@ -163,7 +163,7 @@ async fn main() -> Result<()> {
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
         producer.send(
-            FutureRecord::to(&output).key(key).payload(&serde_json::to_vec(&result)?),
+            FutureRecord::to(&output).key(&key).payload(&serde_json::to_vec(&result)?),
             Duration::from_secs(5),
         ).await.map_err(|(e, _)| anyhow!("Kafka output publish failed: {e}"))?;
 
