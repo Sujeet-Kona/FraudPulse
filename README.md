@@ -42,3 +42,17 @@ See [the source audit and integration blockers](docs/integration-audit.md) for i
 ## Verification
 
 No end-to-end Kafka, Redis, FastAPI or Docker Compose verification is claimed at this stage.
+
+## Implemented integration foundation
+
+The first code step adds a dependency-free Python validator for the
+`riskforge-transaction-v1` envelope at `services/riskforge_contract.py`.
+It rejects unknown fields, missing identifiers, invalid timestamps, negative
+amounts and non-finite numeric values. Optional RiskForge inputs remain absent
+or null; the validator does not invent feature values.
+
+Focused unit tests are in `tests/test_riskforge_contract.py`. These tests have
+been added to the repository but have **not yet been executed in a project
+runtime**. This is contract validation only: it does not load the uploaded
+serving artifact, build behavioral features, call inference, or connect Redis
+and Kafka.
