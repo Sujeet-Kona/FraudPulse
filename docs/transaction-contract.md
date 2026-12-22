@@ -1,6 +1,6 @@
 # Streaming transaction contract
 
-**Status:** proposed contract; not yet implemented or runtime-verified.
+**Status:** implemented in the integration branch; runtime compatibility is pending CI and end-to-end verification.
 **Compatibility target:** RiskForge feature contract `behavioral-v1`.
 
 This document defines the minimum event and state contract needed to connect the existing stream processor to RiskForge without replacing the service topology.
@@ -101,19 +101,15 @@ The original generator emits a different synthetic schema and does not contain t
 
 ## Implementation status
 
-The transport-envelope validator is now implemented in
-`services/riskforge_contract.py`. It enforces the envelope version, required
-identifiers, allowed field set, numeric finiteness and basic value constraints.
-The accompanying unit tests are in `tests/test_riskforge_contract.py`.
+The following integration path is now present on `integration/riskforge-ml`:
 
-This is only the boundary-validation layer. The following contract behavior
-remains unimplemented and must not be treated as verified:
+- `services/riskforge_contract.py` validates the versioned event envelope and rejects unknown fields, invalid types and non-finite values.
+- `rust-detector/src/main.rs` consumes the raw Kafka topic, retrieves card/address history from Redis, deduplicates the union by transaction ID, and uses an exclusive current-timestamp upper bound.
+- The detector calls the RiskForge `POST /v1/risk/score` endpoint with the current event and prior history. RiskForge remains the authority for the 28-feature builder, calibration, policy and TreeSHAP explanation.
+- The detector publishes the complete score response to the output topic and commits the Kafka message only after scoring, output publication and history persistence succeed.
+- RiskForge requests carry a stable `Idempotency-Key`; the mounted artifact is SHA-256 checked before the RiskForge API starts.
+- `docker-compose.yml` defines Redpanda, Redis, PostgreSQL, RiskForge and the Rust detector. RiskForge source is pinned to the owner's repository commit in `Dockerfile.riskforge`.
 
-- Redis history retrieval, deduplication, retention and same-timestamp batching.
-- Exact 1-hour and 24-hour feature-window parity with RiskForge.
-- Artifact compatibility checks and actual model inference.
-- Frozen policy evaluation and explanation parity.
-- Kafka/Rust integration and fail-closed handling of ML service failures.
-- End-to-end and offline/API parity tests using the real serving artifact.
+The original reference engine's source is not copied; its topology is used as a design reference. The original synthetic generator is intentionally not wired into this pipeline because it does not produce the RiskForge event schema.
 
-No default or synthetic feature values are introduced by the validator.
+**Not yet verified:** Docker image builds, the current CI run, model artifact loading in the container, migrations, live Redis/Kafka behavior, and end-to-end inference using a valid source event. Same-timestamp exclusion is implemented through the exclusive Redis query bound; it still needs a dedicated integration regression test. This branch must not be described as deployment-ready until those checks pass.
