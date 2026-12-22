@@ -123,6 +123,7 @@ async fn main() -> Result<()> {
         let tx = validate_event(&event)?;
         let history = load_history(&mut redis_conn, tx).await?;
         let request = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
+        let key = required_str(&Value::Object(tx.clone()), "TransactionID")?;
 
         // Do not acknowledge an input event when inference or output publication fails.
         let idempotency_key = format!("fraudpulse-{}", key);
@@ -137,7 +138,6 @@ async fn main() -> Result<()> {
         let assessment: Value = response.json().await.context("invalid RiskForge response")?;
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
-        let key = required_str(&Value::Object(tx.clone()), "TransactionID")?;
         producer.send(
             FutureRecord::to(&output).key(key).payload(&serde_json::to_vec(&result)?),
             Duration::from_secs(5),
