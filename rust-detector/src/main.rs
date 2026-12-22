@@ -113,7 +113,7 @@ async fn store_history(conn: &mut redis::aio::Connection, tx: &Map<String, Value
     let member = serde_json::to_string(&Value::Object(tx.clone()))?;
     for key in redis_keys(tx) {
         let _: () = conn.zadd(&key, &member, timestamp).await?;
-        let _: () = conn.zrembyscore(&key, "-inf", format!("({}", timestamp - HISTORY_SECONDS)).await?;
+        let _: () = conn.zrembyscore(&key, "-inf", timestamp - HISTORY_SECONDS).await?;
         let _: () = conn.expire(&key, 172_800).await?;
     }
     Ok(())
