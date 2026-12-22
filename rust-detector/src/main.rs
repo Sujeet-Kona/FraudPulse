@@ -37,8 +37,8 @@ fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
     required_str(&Value::Object(tx.clone()), "TransactionID")?;
     required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
     required_number(&Value::Object(tx.clone()), "TransactionAmt")?;
-    if !tx.get("card1").is_some_and(|v| v.is_i64() || v.is_string()) {
-        return Err(anyhow!("card1 must be a string or integer"));
+    if !tx.get("card1").is_some_and(Value::is_i64) {
+        return Err(anyhow!("card1 must be an integer, matching RiskForge's request schema"));
     }
     Ok(tx)
 }
@@ -125,7 +125,11 @@ async fn main() -> Result<()> {
         let request = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
 
         // Do not acknowledge an input event when inference or output publication fails.
-        let response = http.post(&riskforge_url).json(&request).send().await
+        let idempotency_key = format!("fraudpulse-{}", key);
+        let response = http.post(&riskforge_url)
+            .header("Idempotency-Key", idempotency_key)
+            .json(&request)
+            .send().await
             .context("RiskForge inference request failed")?;
         if !response.status().is_success() {
             return Err(anyhow!("RiskForge returned HTTP {}", response.status()));
