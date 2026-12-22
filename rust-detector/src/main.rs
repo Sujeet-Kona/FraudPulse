@@ -229,8 +229,9 @@ async fn main() -> Result<()> {
         }
         let assessment: Value = response.json().await.context("invalid RiskForge response")?;
         let decision = assessment.get("decision").and_then(Value::as_str)
+            .map(str::to_owned)
             .ok_or_else(|| anyhow!("RiskForge response omitted decision"))?;
-        if !["ALLOW", "REVIEW", "BLOCK"].contains(&decision) {
+        if !["ALLOW", "REVIEW", "BLOCK"].contains(&decision.as_str()) {
             return Err(anyhow!("RiskForge returned an unknown decision band"));
         }
 
@@ -248,7 +249,7 @@ async fn main() -> Result<()> {
         ).await.map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
 
         TX_SCORED.inc();
-        DECISIONS.with_label_values(&[decision]).inc();
+        DECISIONS.with_label_values(&[&decision]).inc();
         PROCESSING_TIME.observe(started.elapsed().as_secs_f64());
         consumer.commit_message(&message, CommitMode::Sync)?;
     }
