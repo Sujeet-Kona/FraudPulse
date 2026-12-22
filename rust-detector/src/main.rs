@@ -224,8 +224,20 @@ async fn main() -> Result<()> {
             .json(&request)
             .send().await
             .context("RiskForge inference request failed")?;
-        if !response.status().is_success() {
-            return Err(anyhow!("RiskForge returned HTTP {}", response.status()));
+        let status = response.status();
+        if status.is_client_error() {
+            // A 4xx is a permanent request rejection (for example, a schema
+            // mismatch or an idempotency conflict), not a transient outage.
+            // Isolate it so one poison message cannot restart-loop forever.
+            let body = response.text().await.unwrap_or_else(|_| "<unreadable response body>".to_owned());
+            let detail: String = body.chars().take(1024).collect();
+            let reason = format!("RiskForge rejected request (HTTP {}): {}", status.as_u16(), detail);
+            dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload, &reason).await?;
+            continue;
+        }
+        if !status.is_success() {
+            // 5xx and other non-client failures remain uncommitted for retry.
+            return Err(anyhow!("RiskForge returned HTTP {status}"));
         }
         let assessment: Value = response.json().await.context("invalid RiskForge response")?;
         let decision = assessment.get("decision").and_then(Value::as_str)
