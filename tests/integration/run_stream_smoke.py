@@ -1,0 +1,160 @@
+"""Exercise Rust detector, Kafka, Redis history and permanent API-error DLQ."""
+from __future__ import annotations
+
+import json
+import time
+import urllib.request
+import uuid
+from urllib.error import URLError
+
+from confluent_kafka import Consumer, Producer
+
+BROKER = "localhost:19092"
+ADMIN = "http://localhost:18000"
+PROCESSED = "processed-transactions"
+DLQ = "fraudpulse-dead-letter"
+RAW = "raw-transactions"
+
+
+def http_json(path: str, payload: dict | None = None) -> dict:
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(
+        f"{ADMIN}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read())
+
+
+def wait_until(predicate, timeout: float, description: str) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return
+        except (OSError, URLError, TimeoutError):
+            pass
+        time.sleep(0.25)
+    raise TimeoutError(f"Timed out waiting for {description}")
+
+
+def event(transaction_id: str, timestamp: int) -> dict:
+    return {
+        "schema_version": "riskforge-transaction-v1",
+        "transaction": {
+            "TransactionID": transaction_id,
+            "TransactionDT": timestamp,
+            "TransactionAmt": 75.0,
+            "card1": 123456,
+            "addr1": 315.0,
+            "addr2": 87.0,
+            "ProductCD": "W",
+            "card6": "debit",
+        },
+    }
+
+
+def publish(producer: Producer, payload: dict) -> None:
+    producer.produce(
+        RAW,
+        key=b"riskforge-history-v1",
+        value=json.dumps(payload).encode(),
+    )
+    if producer.flush(10):
+        raise RuntimeError("input event was not delivered")
+
+
+def receive_topic(consumer: Consumer, expected_topic: str, timeout: float = 30) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        message = consumer.poll(1)
+        if message is None or message.error():
+            continue
+        if message.topic() == expected_topic:
+            return json.loads(message.value())
+    raise TimeoutError(f"no message received from {expected_topic}")
+
+
+def main() -> int:
+    wait_until(lambda: http_json("/health").get("status") == "ok", 45, "mock RiskForge health")
+    wait_until(
+        lambda: urllib.request.urlopen("http://localhost:18001/metrics", timeout=2).status == 200,
+        60,
+        "Rust detector metrics endpoint",
+    )
+
+    consumer = Consumer(
+        {
+            "bootstrap.servers": BROKER,
+            "group.id": f"fraudpulse-integration-{uuid.uuid4().hex}",
+            "auto.offset.reset": "earliest",
+            "enable.auto.commit": False,
+        }
+    )
+    consumer.subscribe([PROCESSED, DLQ])
+    producer = Producer({"bootstrap.servers": BROKER, "client.id": "fraudpulse-integration-smoke"})
+
+    try:
+        deadline = time.monotonic() + 20
+        while not consumer.assignment() and time.monotonic() < deadline:
+            consumer.poll(0.25)
+        if not consumer.assignment():
+            raise TimeoutError("Kafka observer did not receive a partition assignment")
+
+        first = event("integration-txn-1", 1_700_000_000)
+        publish(producer, first)
+        first_output = receive_topic(consumer, PROCESSED)
+        if first_output.get("risk_assessment", {}).get("decision") != "ALLOW":
+            raise AssertionError(f"unexpected mock assessment: {first_output}")
+
+        second = event("integration-txn-2", 1_700_000_001)
+        publish(producer, second)
+        second_output = receive_topic(consumer, PROCESSED)
+        if second_output.get("risk_assessment", {}).get("decision") != "ALLOW":
+            raise AssertionError(f"unexpected mock assessment: {second_output}")
+
+        # A transaction sharing the second event's timestamp must not see it.
+        same_timestamp = event("integration-txn-3", 1_700_000_001)
+        publish(producer, same_timestamp)
+        same_timestamp_output = receive_topic(consumer, PROCESSED)
+        if same_timestamp_output.get("risk_assessment", {}).get("decision") != "ALLOW":
+            raise AssertionError(f"unexpected mock assessment: {same_timestamp_output}")
+
+        http_json("/__admin/status", {"status": 422})
+        fourth = event("integration-txn-4", 1_700_000_002)
+        publish(producer, fourth)
+        dead_letter = receive_topic(consumer, DLQ)
+        if "422" not in json.dumps(dead_letter):
+            raise AssertionError(f"dead-letter record omitted HTTP 422 reason: {dead_letter}")
+
+        requests = http_json("/__admin/requests")["requests"]
+        if len(requests) != 4:
+            raise AssertionError(f"expected four RiskForge calls, received {len(requests)}")
+
+        second_history = {row["TransactionID"] for row in requests[1]["history"]}
+        if "integration-txn-1" not in second_history:
+            raise AssertionError("second request did not include the first transaction")
+
+        same_timestamp_history = {
+            row["TransactionID"] for row in requests[2]["history"]
+        }
+        if "integration-txn-1" not in same_timestamp_history:
+            raise AssertionError("same-timestamp request lost the earlier timestamp history")
+        if "integration-txn-2" in same_timestamp_history:
+            raise AssertionError("same-timestamp transactions influenced one another")
+
+        fourth_history = {row["TransactionID"] for row in requests[3]["history"]}
+        if not {"integration-txn-1", "integration-txn-2", "integration-txn-3"} <= fourth_history:
+            raise AssertionError(f"later request did not include the completed timestamp group: {fourth_history}")
+
+        print("PASS: Kafka -> Rust -> Redis history -> RiskForge stub -> processed topic")
+        print("PASS: same-timestamp transactions do not influence one another")
+        print("PASS: permanent RiskForge 422 -> dead-letter topic")
+        return 0
+    finally:
+        consumer.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,74 @@
+name: fraudpulse-integration
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.7
+    command:
+      - redpanda
+      - start
+      - --smp
+      - "1"
+      - --mode
+      - dev-container
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+
+  redpanda-topic-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.7
+    depends_on:
+      - redpanda
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until rpk cluster info --brokers redpanda:9092 >/dev/null 2>&1; do sleep 2; done
+        rpk topic describe raw-transactions --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create raw-transactions --brokers redpanda:9092 --partitions 1 --replicas 1
+        rpk topic describe processed-transactions --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create processed-transactions --brokers redpanda:9092 --partitions 1 --replicas 1
+        rpk topic describe fraudpulse-dead-letter --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create fraudpulse-dead-letter --brokers redpanda:9092 --partitions 1 --replicas 1
+    restart: "no"
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mock-riskforge:
+    build:
+      context: .
+      dockerfile: Dockerfile.mock-riskforge
+    ports:
+      - "18000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  detector:
+    build:
+      context: .
+      dockerfile: Dockerfile.detector
+    environment:
+      KAFKA_BROKER: redpanda:9092
+      KAFKA_TOPIC: raw-transactions
+      OUT_TOPIC: processed-transactions
+      DLQ_TOPIC: fraudpulse-dead-letter
+      REDIS_URL: redis://redis:6379/
+      RISKFORGE_URL: http://mock-riskforge:8000/v1/risk/score
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock-riskforge:
+        condition: service_healthy
+      redpanda-topic-init:
+        condition: service_completed_successfully
+    ports:
+      - "18001:8001"
+    restart: unless-stopped

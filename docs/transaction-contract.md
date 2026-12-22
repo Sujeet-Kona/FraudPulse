@@ -1,13 +1,13 @@
 # Streaming transaction contract
 
-**Status:** implemented in the integration branch; runtime compatibility is pending CI and end-to-end verification.
-**Compatibility target:** RiskForge feature contract `behavioral-v1`.
+**Status:** integrated source and contract-aware streaming tools are present on the integration branch. Latest-head CI and live runtime verification are still pending.
+**Compatibility target:** RiskForge's `behavioral-v1` feature contract.
 
-This document defines the minimum event and state contract needed to connect the existing stream processor to RiskForge without replacing the service topology.
+This document defines the event, history and retry contracts between FraudPulse and the imported RiskForge source under `riskforge/`.
 
 ## Event envelope
 
-Each transaction event must carry a stable transaction identifier and the raw fields required by RiskForge. Field names intentionally match RiskForge's existing API contract so a translation layer does not silently redefine model features.
+Each transaction event must use this envelope. Field names match RiskForge's API request schema verbatim; FraudPulse does not maintain a second feature-name translation table.
 
 ```json
 {
@@ -38,79 +38,98 @@ Each transaction event must carry a stable transaction identifier and the raw fi
 }
 ```
 
-The example values are illustrative only; they are not a training row, a production transaction, or recommended defaults. Real inputs must come from a source that legitimately supplies these fields.
+Example values are illustrative only; they are not training data, production transactions or recommended defaults. Real inputs must come from a source that legitimately supplies the fields.
 
 ## Field rules
 
-- `TransactionID`: non-empty stable identifier; used for deduplication and traceability.
-- `TransactionDT`: non-negative elapsed seconds on the same time scale as the RiskForge training data. Wall-clock ISO timestamps cannot be substituted without a verified conversion.
+- `TransactionID`: non-empty stable string, maximum 64 characters; used for traceability and idempotency.
+- `TransactionDT`: non-negative integer seconds on one consistent timeline. ISO timestamps are invalid. All producers feeding one topic must use the same time scale. The demo generator uses Unix-time seconds plus a per-event sequence offset so restarts do not move the event clock backward.
 - `TransactionAmt`: non-negative finite amount.
-- `card1`: required card entity key.
-- `addr1` and `addr2`: nullable address entity keys.
+- `card1`: required integer card entity key.
+- `addr1` and `addr2`: nullable numeric address entity keys.
 - `ProductCD`, `card6`, `P_emaildomain`, `R_emaildomain`: nullable categorical values.
 - `C1`, `C2`, `C11`, `C13`, `D2`, `D3`, `D4`, `D8`, `D10`, `D11`, `D15`: nullable finite numeric values.
-- Unknown fields should be rejected at the API boundary rather than silently ignored.
-- Missing optional values must remain missing; do not replace them with invented zeros or synthetic categories.
+- Unknown fields are rejected. Missing optional values remain missing; do not replace them with invented zeros or synthetic categories.
 
-## History state in the existing Redis service
+The Python validator in `services/riskforge_contract.py` and the Rust detector apply matching transport checks. RiskForge performs its own strict API validation as the final authority.
 
-RiskForge computes behavioral features from prior transactions keyed by `card1` and by the pair `(addr1, addr2)`. A compatible Redis representation can use sorted sets:
+## Ordering and Redis history
+
+RiskForge derives behavioral features from strictly prior transactions keyed by `card1` and the pair `(addr1, addr2)`. FraudPulse stores sorted sets:
 
 - `riskforge:v1:card1:{card1}`
 - `riskforge:v1:address:{addr1}:{addr2}`
 
-Each sorted-set score is `TransactionDT`; each member is a serialized history row containing `TransactionID`, `TransactionDT`, `TransactionAmt`, `card1`, `addr1` and `addr2`.
+Each score is `TransactionDT`; each member is a serialized transaction row containing `TransactionID`, `TransactionDT`, `TransactionAmt`, `card1`, `addr1` and `addr2`.
 
-For a current timestamp `t`, fetch only rows with:
+For a current timestamp `t`, the detector reads only:
 
-- `t - 86400 < TransactionDT < t` for the 24-hour feature window.
-- The feature builder then derives the 1-hour subset using its own locked boundary semantics.
+`t - 86400 < TransactionDT < t`
 
-The upper bound must be exclusive. FraudPulse may persist a scored event before a later event with the same timestamp arrives, but the exclusive upper bound ensures that event is still excluded from the later event's history. Arrival order therefore cannot let one same-timestamp transaction influence another.
+The upper bound is exclusive, so same-timestamp events cannot see one another and a retry cannot include its own event in its history. Card and address histories are unioned and deduplicated by `TransactionID`.
 
-After successful scoring, FraudPulse inserts the current transaction into the relevant history sets before publishing the scored output. Redis sorted-set writes are idempotent for the same serialized transaction. If output publication fails and Kafka redelivers the input, the strict timestamp bound excludes the current event from its own history. History retention and cleanup must preserve all records that can affect the next score. Redis key construction must handle missing address values without collapsing unrelated entities into one key.
+**The input topic must have exactly one partition.** Compose creates `raw-transactions` with one partition and the Rust detector checks this at startup. The demo generator and CSV publisher use one fixed Kafka key. This is intentional: one globally ordered input partition is required for consistent point-in-time card and address history. The current design does not claim horizontally scalable multi-partition history correctness.
+
+RiskForge rejects requests containing more than 2,000 history rows. FraudPulse checks each Redis source before loading it, then checks the deduplicated union. It dead-letters an over-limit event rather than silently truncating history and changing model features.
+
+After a successful score, the detector writes the current transaction to Redis before publishing output. Sorted-set writes are idempotent for the same serialized member. Redis history keys are retained for 48 hours, while queries use the exact 24-hour lookback.
+
+## Retry and idempotency contract
+
+The detector sends a stable `Idempotency-Key` derived from `TransactionID` to RiskForge.
+
+Before the first inference request, it stores the exact transaction-plus-history request body in Redis with a seven-day TTL. A retry reuses that snapshot instead of rebuilding history from a potentially changed Redis state. This prevents the same idempotency key from being sent with a different request body after a transient failure or a publish/commit retry.
+
+After a successful output publish and Kafka offset commit, the snapshot is deleted. If deletion fails, its TTL is the cleanup fallback.
+
+HTTP handling:
+
+- Permanent 4xx responses, including 400, 401, 403, 404, 409 and 422, are dead-lettered with a bounded response detail.
+- 408, 425 and 429 are treated as retryable.
+- 5xx and transport errors are retryable; the input offset is not committed.
+- A failed inference never becomes a fabricated ALLOW decision.
+
+If output publication succeeds but input-offset commit fails, Kafka can redeliver the event and the output may be duplicated. Downstream consumers should deduplicate by transaction key. FraudPulse does not claim exactly-once delivery.
+
+## Streaming and CSV tools
+
+- `stream-tools/generate_transactions.py` emits synthetic events using the same RiskForge v1 schema. Synthetic anomaly settings are demo inputs, not ground-truth fraud labels or model evaluation.
+- `stream-tools/publish_csv.py` accepts CSV files with RiskForge v1 field names, caps reads at 10 MiB, validates every row and requires non-decreasing `TransactionDT`. It publishes rows in file order to the same single-partition input topic.
+- The old reference engine's `transaction_id,user_id,amount,location` CSV format is rejected because it does not contain RiskForge's required feature inputs.
+- `stream-tools/consume_stream.py` observes processed and dead-letter topics.
 
 ## Decision response
 
-The ML service should return RiskForge's calibrated probability, decision band, model/feature/policy versions, and separate model-signal explanations and decision-rule explanation. The stream consumer must preserve the distinction between:
+RiskForge returns the calibrated probability, `ALLOW` / `REVIEW` / `BLOCK` decision, model/feature/policy versions and separate model-signal and decision-rule explanations. The stream consumer preserves the full response under `risk_assessment`; it does not recreate model features, calibration or policy logic.
 
-- `ALLOW`: below the review threshold.
-- `REVIEW`: at or above review and below block.
-- `BLOCK`: at or above block.
+## Required verification
 
-A failed ML request is an error / unavailable decision, not an `ALLOW`. Existing rule signals must not be overwritten by an ML response.
+Before deployment readiness can be claimed, verify:
 
-## Required tests before implementation is considered compatible
-
-1. Contract validation rejects missing required identifiers and unknown fields.
+1. Contract validation rejects missing required fields, unknown fields, invalid types, non-finite values and transaction IDs over 64 characters.
 2. Optional categorical and C/D missing values remain missing.
-3. History query excludes the current timestamp and all future timestamps.
-4. Two events with equal `TransactionDT` cannot see one another.
-5. One-hour and 24-hour lower-boundary behavior matches RiskForge's feature builder exactly.
-6. Card and address histories are deduplicated when a row is present in both sets.
-7. Missing address keys do not share history with other missing-address transactions.
-8. Duplicate transaction IDs are idempotent and do not inflate counts.
-9. Artifact/library mismatch prevents startup and never triggers a fallback model.
-10. ALLOW / REVIEW / BLOCK boundaries match the frozen policy at 0.075 and 0.110.
-11. ML timeout and non-2xx responses cannot be interpreted as ALLOW.
-12. Offline/API parity is demonstrated using a real, authorized serving artifact and matching feature inputs.
-
-## Important limitation
-
-The original generator emits a different synthetic schema and does not contain these RiskForge fields. It cannot become a valid RiskForge data source by assigning random values to the missing columns. A generator change must use a clearly labeled, valid fixture source or a documented synthetic distribution; synthetic demo results must not be presented as IEEE-CIS evaluation results.
+3. Redis history excludes current and future timestamps and matches RiskForge's exact lower-boundary behavior.
+4. Same-timestamp events cannot see one another.
+5. Card and address histories are deduplicated.
+6. Missing address values do not collapse unrelated transactions into a shared address key.
+7. Request snapshots remain stable across transient retries and concurrent processing.
+8. History over 2,000 rows is dead-lettered rather than truncated.
+9. Permanent 4xx responses are dead-lettered while 408/425/429/5xx remain retryable.
+10. Artifact mismatch prevents API startup and never triggers a fallback model.
+11. ALLOW / REVIEW / BLOCK boundaries match the frozen policy.
+12. Offline/API parity is demonstrated with the authorized serving artifact and matching inputs.
+13. Docker images build, Compose starts, migrations apply, and a live Kafka-to-Redis-to-RiskForge-to-output event completes.
 
 ## Implementation status
 
-The following integration path is present on `main`:
+The integration branch contains:
 
-- `services/riskforge_contract.py` validates the versioned event envelope and rejects unknown fields, invalid types and non-finite values.
-- `rust-detector/src/main.rs` consumes the raw Kafka topic, retrieves card/address history from Redis, deduplicates the union by transaction ID, and uses an exclusive current-timestamp upper bound.
-- The detector calls the RiskForge `POST /v1/risk/score` endpoint with the current event and prior history. RiskForge remains the authority for the 28-feature builder, calibration, policy and TreeSHAP explanation.
-- The detector persists the scored transaction to Redis before publishing the complete score response. Redis sorted-set writes are idempotent for the same serialized transaction; retries continue to exclude the current timestamp from their own history. The Kafka offset is committed only after output publication succeeds.
-- Malformed JSON and contract-invalid events are published to `fraudpulse-dead-letter` with source coordinates, an error reason, and the original payload hex-encoded. Their source offsets are committed only after the dead-letter publish succeeds.
-- RiskForge requests carry a stable `Idempotency-Key`; the mounted artifact is SHA-256 checked before the RiskForge API starts.
-- `docker-compose.yml` defines Redpanda, Redis, PostgreSQL, RiskForge and the Rust detector. RiskForge source is pinned to the owner's repository commit in `Dockerfile.riskforge`.
+- The exact 156-file RiskForge source snapshot under `riskforge/`, imported from commit `86a6510219bae7b9b3ea2782c7a14f99243ec8c8`.
+- The original FraudPulse Rust detector and Python transport validator, extended with transaction ID limits, single-partition enforcement, request snapshots, history bounds and permanent API error handling.
+- Local RiskForge API and frontend Docker builds, with an Nginx same-origin proxy.
+- Opt-in synthetic generation, bounded CSV publishing, a stream observer and provisioned Prometheus/Grafana monitoring.
+- Separate RiskForge CI for backend tests, PostgreSQL migrations, frontend tests/build and browser review E2E, plus FraudPulse image-build CI.
 
-The original reference engine's source is not copied; its topology is used as a design reference. The original synthetic generator is intentionally not wired into this pipeline because it does not produce the RiskForge event schema.
+At an earlier checkpoint (commit `d38c8d7eee5ecd05b25c7386b623ca5706e4d4ef`), GitHub Actions passed FraudPulse contract tests, Compose validation and Rust tests, as well as RiskForge backend/migration tests, frontend tests/build and browser review E2E. Additional CSV, artifact-installer and image-build changes were made after that checkpoint; their latest-head checks must pass before sign-off.
 
-**Verified in GitHub Actions:** Python contract tests, Rust `cargo check`, Rust unit tests, and Docker Compose configuration validation passed on the reliability-hardening commit. **Not yet verified:** Docker image builds, model artifact loading in the container, migrations, live Redis/Kafka behavior, and end-to-end inference using a valid source event. The dead-letter path and retry ordering have unit/CI coverage for pure validation and encoding helpers, but still require a live broker integration test. Same-timestamp exclusion is implemented through the exclusive Redis query bound; it still needs a dedicated integration regression test. This project must not be described as deployment-ready until those checks pass.
+An integration smoke suite now starts real Redpanda and Redis with a deterministic RiskForge HTTP stub. It verifies processed output, card/address history inclusion and permanent-422 dead-lettering through the Rust detector. This does not verify the actual RiskForge model or serving artifact. Still outstanding: latest-head CI, all service-image builds, full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity. Do not describe this project as deployment-ready until those checks pass.

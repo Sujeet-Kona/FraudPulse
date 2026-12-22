@@ -10,6 +10,7 @@ from typing import Any
 
 
 SCHEMA_VERSION = "riskforge-transaction-v1"
+MAX_TRANSACTION_ID_LENGTH = 64
 
 REQUIRED_FIELDS = {
     "TransactionID",
@@ -84,6 +85,8 @@ def validate_transaction_envelope(payload: Any) -> dict[str, Any]:
     txid = transaction["TransactionID"]
     if not isinstance(txid, str) or not txid.strip():
         raise ContractError("TransactionID must be a non-empty string")
+    if len(txid) > MAX_TRANSACTION_ID_LENGTH:
+        raise ContractError("TransactionID must be at most 64 characters")
 
     timestamp = transaction["TransactionDT"]
     if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp < 0:

@@ -1,0 +1,57 @@
+# RiskForge — Python 3.12
+# Pinned to the versions actually installed in .venv.
+pandas==3.1.0
+numpy==2.5.4
+scikit-learn==1.9.1
+scipy==1.18.1
+pyarrow==26.0.0
+xgboost==3.4.1
+# TreeSHAP attribution for the already-fitted XGBoost model (Phase 5).
+# Verified against the pinned stack above: `pip install --dry-run shap`
+# resolves only shap plus its own pinned transitive dependency slicer==0.0.8,
+# with no version change to numpy, scipy, scikit-learn or xgboost.
+shap==0.54.1
+# Serialization of the frozen serving bundle (Phase 6). Pinned because
+# ml/models/artifact.py imports joblib directly, and a joblib bundle embeds the
+# internal state of the fitted estimators it carries.
+joblib==1.6.0
+# FastAPI inference service (Phase 6).
+# Verified against the pinned stack above: `pip install --dry-run fastapi uvicorn
+# httpx` reported only new packages, with no version change to pandas, numpy,
+# scipy, scikit-learn, pyarrow, xgboost or shap. Pydantic is pinned separately
+# because the request/response schemas import it directly; starlette, anyio,
+# click, h11, httpcore and pydantic-core arrive as fastapi's own transitive
+# requirements and are not choices made by this project.
+fastapi==0.162.0
+pydantic==2.14.2
+uvicorn==0.54.0
+httpx==0.28.1
+# PostgreSQL audit persistence (Phase 7). SQLAlchemy 2.x typed declarative
+# models, Alembic for the schema, psycopg 3 as the driver.
+# Verified against the pinned stack above: `pip install --dry-run sqlalchemy
+# alembic 'psycopg[binary]'` reported no version change to pandas, numpy,
+# scipy, scikit-learn, pyarrow, xgboost, shap, joblib, fastapi, pydantic or
+# starlette. The only additions to the environment were alembic's own template
+# requirements (Mako, MarkupSafe) and psycopg-binary.
+SQLAlchemy==2.1.6
+alembic==1.20.1
+psycopg[binary]==3.3.6
+# MLflow experiment and model-lifecycle tracking (Phase 8), offline only.
+# `mlflow-skinny` rather than `mlflow`, chosen on the resolver's own output:
+# `pip install --dry-run mlflow==3.17.2` reported it would install
+# pyarrow-25.0.1, downgrading the pinned pyarrow==26.0.0 that the parquet
+# behavioral pipeline reads with, and would also pull in Flask, gunicorn,
+# graphene, matplotlib, aiohttp and docker-7.2.0 — a model-serving stack this
+# phase explicitly does not add. `pip install --dry-run mlflow-skinny==3.17.2`
+# reported no change to any pinned package above; after installing it, pandas,
+# numpy, scikit-learn, scipy, pyarrow, xgboost, shap, joblib, fastapi, pydantic,
+# starlette, uvicorn, httpx, SQLAlchemy, alembic and psycopg were all re-read
+# from the environment at the versions listed here.
+# Only tracking/run.py imports it, which tests/test_serving_discipline.py
+# enforces, so the inference path carries no MLflow dependency at all.
+# Note: MLflow 3.x serializes the sklearn flavor with `skops` by default and
+# skops is not installed here, so tracking/run.py passes
+# serialization_format="cloudpickle" explicitly — the same representation the
+# Phase 6 joblib serving bundle already uses.
+mlflow-skinny==3.17.2
+pytest==9.2.0

@@ -1,0 +1,55 @@
+{
+  "id": null,
+  "uid": "fraudpulse-overview",
+  "title": "FraudPulse Streaming Overview",
+  "tags": ["fraudpulse", "streaming", "riskforge"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Transactions received",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sum(transactions_received_total)", "legendFormat": "received", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Transactions scored",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "sum(transactions_scored_total)", "legendFormat": "scored", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Dead-lettered",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "sum(transactions_dead_lettered_total)", "legendFormat": "dead-lettered", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Input throughput",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "sum(rate(transactions_received_total[1m]))", "legendFormat": "events/sec", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Decision rate by outcome",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [{ "expr": "sum by (decision) (rate(risk_decisions_total[1m]))", "legendFormat": "{{decision}}", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Processing latency p95",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(transaction_processing_seconds_bucket[5m])) by (le))", "legendFormat": "p95", "refId": "A" }]
+    }
+  ]
+}

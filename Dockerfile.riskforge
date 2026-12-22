@@ -1,20 +1,15 @@
-# RiskForge is this repository owner's model service. Pin the exact source
-# revision so the model API cannot silently drift between builds.
+# Build the imported, reviewed RiskForge snapshot from this repository.
+# The full source is kept under ./riskforge; no remote clone is performed at build time.
 FROM python:3.12-slim
-
-ARG RISKFORGE_REF=86a6510219bae7b9b3ea2782c7a14f99243ec8c8
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-RUN apt-get update && apt-get install -y --no-install-recommends git gcc libgomp1 \
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/riskforge
-RUN git init \
-    && git remote add origin https://github.com/Sujeet-Kona/RiskForge.git \
-    && git fetch --depth 1 origin "${RISKFORGE_REF}" \
-    && git checkout --detach FETCH_HEAD
+COPY riskforge/ ./
 
 RUN pip install --no-cache-dir -r requirements.txt
 
