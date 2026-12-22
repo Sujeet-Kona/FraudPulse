@@ -1,0 +1,16 @@
+FROM rust:1-bookworm AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends cmake build-essential pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY rust-detector/Cargo.toml .
+RUN mkdir src && printf 'fn main() {}\n' > src/main.rs
+RUN cargo build --release
+COPY rust-detector/src ./src
+RUN touch src/main.rs && cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /build/target/release/fraudpulse-detector /app/fraudpulse-detector
+CMD ["/app/fraudpulse-detector"]
