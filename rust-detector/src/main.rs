@@ -29,16 +29,40 @@ fn required_number(value: &Value, key: &str) -> Result<f64> {
 }
 
 fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
-    if event.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
-        return Err(anyhow!("unsupported schema_version"));
+    let envelope = event.as_object().ok_or_else(|| anyhow!("event envelope must be an object"))?;
+    if envelope.len() != 2 || event.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
+        return Err(anyhow!("event envelope must contain only the supported schema_version and transaction"));
     }
     let tx = event.get("transaction").and_then(Value::as_object)
         .ok_or_else(|| anyhow!("transaction must be an object"))?;
-    required_str(&Value::Object(tx.clone()), "TransactionID")?;
-    required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
-    required_number(&Value::Object(tx.clone()), "TransactionAmt")?;
+    let allowed = [
+        "TransactionID", "TransactionDT", "TransactionAmt", "card1", "addr1", "addr2",
+        "ProductCD", "card6", "P_emaildomain", "R_emaildomain",
+        "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15",
+    ];
+    if let Some(unknown) = tx.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(anyhow!("unknown transaction field: {unknown}"));
+    }
+    let tx_value = Value::Object(tx.clone());
+    required_str(&tx_value, "TransactionID")?;
+    required_i64(&tx_value, "TransactionDT")?;
+    required_number(&tx_value, "TransactionAmt")?;
     if !tx.get("card1").is_some_and(Value::is_i64) {
         return Err(anyhow!("card1 must be an integer, matching RiskForge's request schema"));
+    }
+    for field in ["ProductCD", "card6", "P_emaildomain", "R_emaildomain"] {
+        if let Some(value) = tx.get(field) {
+            if !value.is_null() && !value.is_string() {
+                return Err(anyhow!("{field} must be a string or null"));
+            }
+        }
+    }
+    for field in ["addr1", "addr2", "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15"] {
+        if let Some(value) = tx.get(field) {
+            if !value.is_null() && !value.as_f64().is_some_and(f64::is_finite) {
+                return Err(anyhow!("{field} must be a finite number or null"));
+            }
+        }
     }
     Ok(tx)
 }
