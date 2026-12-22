@@ -59,7 +59,7 @@ fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
     }
     for field in ["addr1", "addr2", "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15"] {
         if let Some(value) = tx.get(field) {
-            if !value.is_null() && !value.as_f64().is_some_and(f64::is_finite) {
+            if !value.is_null() && !value.as_f64().is_some_and(|number| number.is_finite()) {
                 return Err(anyhow!("{field} must be a finite number or null"));
             }
         }
