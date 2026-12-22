@@ -50,7 +50,7 @@ class RiskForgeContractTests(unittest.TestCase):
             "TransactionID": "txn-2",
             "TransactionDT": 5,
             "TransactionAmt": 0,
-            "card1": "card-x",
+            "card1": 7,
         }
         result = validate_transaction_envelope(event)
         self.assertEqual(set(result["transaction"]), {
