@@ -1,0 +1,146 @@
+use anyhow::{anyhow, Context, Result};
+use rdkafka::{
+    config::ClientConfig,
+    consumer::{CommitMode, Consumer, StreamConsumer},
+    message::Message,
+    producer::{FutureProducer, FutureRecord},
+};
+use redis::AsyncCommands;
+use reqwest::Client;
+use serde_json::{json, Map, Value};
+use std::{collections::BTreeMap, env, time::Duration};
+
+const SCHEMA_VERSION: &str = "riskforge-transaction-v1";
+const HISTORY_SECONDS: i64 = 86_400;
+
+fn required_str<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("{key} must be a non-empty string"))
+}
+
+fn required_i64(value: &Value, key: &str) -> Result<i64> {
+    value.get(key).and_then(Value::as_i64).filter(|n| *n >= 0)
+        .ok_or_else(|| anyhow!("{key} must be a non-negative integer"))
+}
+
+fn required_number(value: &Value, key: &str) -> Result<f64> {
+    value.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or_else(|| anyhow!("{key} must be a finite non-negative number"))
+}
+
+fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
+    if event.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
+        return Err(anyhow!("unsupported schema_version"));
+    }
+    let tx = event.get("transaction").and_then(Value::as_object)
+        .ok_or_else(|| anyhow!("transaction must be an object"))?;
+    required_str(&Value::Object(tx.clone()), "TransactionID")?;
+    required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
+    required_number(&Value::Object(tx.clone()), "TransactionAmt")?;
+    if !tx.get("card1").is_some_and(|v| v.is_i64() || v.is_string()) {
+        return Err(anyhow!("card1 must be a string or integer"));
+    }
+    Ok(tx)
+}
+
+fn redis_keys(tx: &Map<String, Value>) -> Vec<String> {
+    let mut keys = vec![format!("riskforge:v1:card1:{}", tx["card1"])];
+    if let (Some(a1), Some(a2)) = (tx.get("addr1").and_then(Value::as_f64), tx.get("addr2").and_then(Value::as_f64)) {
+        keys.push(format!("riskforge:v1:address:{a1}:{a2}"));
+    }
+    keys
+}
+
+async fn load_history(
+    conn: &mut redis::aio::Connection,
+    tx: &Map<String, Value>,
+) -> Result<Vec<Value>> {
+    let now = required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
+    let lower = now - HISTORY_SECONDS;
+    let mut unique = BTreeMap::<String, Value>::new();
+
+    for key in redis_keys(tx) {
+        let members: Vec<String> = conn
+            .zrangebyscore(&key, format!("({lower}"), format!("({now}"))
+            .await
+            .with_context(|| format!("reading point-in-time history from {key}"))?;
+        for member in members {
+            let previous: Value = serde_json::from_str(&member)
+                .context("invalid transaction stored in Redis history")?;
+            let id = required_str(&previous, "TransactionID")?.to_owned();
+            let timestamp = required_i64(&previous, "TransactionDT")?;
+            if timestamp >= now {
+                return Err(anyhow!("Redis returned non-prior history; refusing to score"));
+            }
+            unique.insert(id, json!({
+                "TransactionDT": timestamp,
+                "TransactionAmt": required_number(&previous, "TransactionAmt")?,
+                "card1": previous.get("card1").cloned(),
+                "addr1": previous.get("addr1").cloned().unwrap_or(Value::Null),
+                "addr2": previous.get("addr2").cloned().unwrap_or(Value::Null)
+            }));
+        }
+    }
+    Ok(unique.into_values().collect())
+}
+
+async fn store_history(conn: &mut redis::aio::Connection, tx: &Map<String, Value>) -> Result<()> {
+    let timestamp = required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
+    let member = serde_json::to_string(&Value::Object(tx.clone()))?;
+    for key in redis_keys(tx) {
+        let _: () = conn.zadd(&key, &member, timestamp).await?;
+        let _: () = conn.zrembyscore(&key, "-inf", format!("({}", timestamp - HISTORY_SECONDS)).await?;
+        let _: () = conn.expire(&key, 172_800).await?;
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let broker = env::var("KAFKA_BROKER").unwrap_or_else(|_| "redpanda:9092".into());
+    let input = env::var("KAFKA_TOPIC").unwrap_or_else(|_| "raw-transactions".into());
+    let output = env::var("OUT_TOPIC").unwrap_or_else(|_| "processed-transactions".into());
+    let redis_url = env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379/".into());
+    let riskforge_url = env::var("RISKFORGE_URL").unwrap_or_else(|_| "http://riskforge:8000/v1/risk/score".into());
+
+    let redis_client = redis::Client::open(redis_url)?;
+    let mut redis_conn = redis_client.get_async_connection().await.context("connecting to Redis")?;
+    let http = Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let consumer: StreamConsumer = ClientConfig::new()
+        .set("bootstrap.servers", &broker)
+        .set("group.id", "fraudpulse-riskforge-v1")
+        .set("auto.offset.reset", "earliest")
+        .set("enable.auto.commit", "false")
+        .create()?;
+    let producer: FutureProducer = ClientConfig::new().set("bootstrap.servers", &broker).create()?;
+    consumer.subscribe(&[&input])?;
+
+    eprintln!("FraudPulse detector started: {input} -> {output}");
+    loop {
+        let message = consumer.recv().await?;
+        let payload = message.payload().ok_or_else(|| anyhow!("empty Kafka payload"))?;
+        let event: Value = serde_json::from_slice(payload).context("invalid JSON event")?;
+        let tx = validate_event(&event)?;
+        let history = load_history(&mut redis_conn, tx).await?;
+        let request = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
+
+        // Do not acknowledge an input event when inference or output publication fails.
+        let response = http.post(&riskforge_url).json(&request).send().await
+            .context("RiskForge inference request failed")?;
+        if !response.status().is_success() {
+            return Err(anyhow!("RiskForge returned HTTP {}", response.status()));
+        }
+        let assessment: Value = response.json().await.context("invalid RiskForge response")?;
+        let mut result = event.clone();
+        result["risk_assessment"] = assessment;
+        let key = required_str(&Value::Object(tx.clone()), "TransactionID")?;
+        producer.send(
+            FutureRecord::to(&output).key(key).payload(&serde_json::to_vec(&result)?),
+            Duration::from_secs(5),
+        ).await.map_err(|(e, _)| anyhow!("Kafka output publish failed: {e}"))?;
+
+        // Update both entity histories only after a successful score and output.
+        store_history(&mut redis_conn, tx).await?;
+        consumer.commit_message(&message, CommitMode::Sync)?;
+    }
+}
