@@ -156,3 +156,10 @@ environment. The uploaded joblib file is not part of the Git repository, and
 its runtime compatibility has not yet been verified. Do not treat this branch
 as deployment-ready until the Rust build, artifact startup, migrations, API
 parity, Redis time-window tests and end-to-end Kafka flow pass.
+
+### Monitoring
+
+The Rust detector exposes Prometheus metrics on port `8001`. The Compose stack
+includes Prometheus at `http://localhost:9090` and Grafana at
+`http://localhost:3000`. The detector exports consumed/scored transaction
+counters, decision-band counters and end-to-end processing latency.
