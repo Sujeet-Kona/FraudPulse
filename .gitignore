@@ -1,0 +1,10 @@
+# Local RiskForge serving bundle — never commit serialized model artifacts.
+artifacts/
+*.joblib
+*.pkl
+.env
+.env.*
+!.env.example
+target/
+__pycache__/
+.pytest_cache/
