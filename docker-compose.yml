@@ -1,0 +1,123 @@
+name: fraudpulse
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.7
+    command:
+      - redpanda
+      - start
+      - --smp
+      - "1"
+      - --mode
+      - dev-container
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  riskforge-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-riskforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-riskforge}
+      POSTGRES_DB: ${POSTGRES_DB:-riskforge}
+    volumes:
+      - riskforge_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-riskforge} -d ${POSTGRES_DB:-riskforge}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  riskforge:
+    build:
+      context: .
+      dockerfile: Dockerfile.riskforge
+      args:
+        RISKFORGE_REF: 86a6510219bae7b9b3ea2782c7a14f99243ec8c8
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-riskforge}:${POSTGRES_PASSWORD:-riskforge}@riskforge-db:5432/${POSTGRES_DB:-riskforge}
+      RISKFORGE_ARTIFACT_SHA256: b6dd06fd9b5770e74ab1f02415a93c74ba2cbb3b7c4ab97aa3f66123959f77ca
+    volumes:
+      - ./artifacts/serving/riskforge_serving_artifact.joblib:/opt/riskforge/artifacts/serving/riskforge_serving_artifact.joblib:ro
+    depends_on:
+      riskforge-db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  detector:
+    build:
+      context: .
+      dockerfile: Dockerfile.detector
+    environment:
+      KAFKA_BROKER: redpanda:9092
+      KAFKA_TOPIC: raw-transactions
+      OUT_TOPIC: processed-transactions
+      REDIS_URL: redis://redis:6379/
+      RISKFORGE_URL: http://riskforge:8000/v1/risk/score
+    depends_on:
+      redis:
+        condition: service_healthy
+      riskforge:
+        condition: service_healthy
+      redpanda:
+        condition: service_started
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - detector
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  redpanda_data:
+  redis_data:
+  riskforge_db_data:
+  prometheus_data:
+  grafana_data:

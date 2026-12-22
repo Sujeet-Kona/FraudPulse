@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+!.env.example
+artifacts/
+*.joblib
+*.pkl
+target/
+__pycache__/
+.pytest_cache/
