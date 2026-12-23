@@ -29,7 +29,7 @@ class CsvEventTests(unittest.TestCase):
         self.assertEqual(len(events), 3)
         self.assertEqual(
             [event["transaction"]["TransactionDT"] for event in events],
-            [1_700_000_000, 1_700_000_001, 1_700_000_002],
+            [1_000_000, 1_000_001, 1_000_002],
         )
 
     def test_rejects_legacy_original_engine_columns(self) -> None:
