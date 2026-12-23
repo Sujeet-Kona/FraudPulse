@@ -132,28 +132,30 @@ def main() -> int:
         if len(requests) != 4:
             raise AssertionError(f"expected four RiskForge calls, received {len(requests)}")
 
-        def history_transaction_ids(request: dict) -> set[str]:
-            ids = set()
+        # RiskForge history rows intentionally contain model input fields, not TransactionID.
+        # Use TransactionDT to verify the strict point-in-time window at the API boundary.
+        def history_timestamps(request: dict) -> set[int]:
+            timestamps = set()
             for row in request["history"]:
                 transaction = row.get("transaction", row)
-                transaction_id = transaction.get("TransactionID")
-                if transaction_id is None:
-                    raise AssertionError(f"history row omitted TransactionID: {row}")
-                ids.add(transaction_id)
-            return ids
+                timestamp = transaction.get("TransactionDT")
+                if timestamp is None:
+                    raise AssertionError(f"history row omitted TransactionDT: {row}")
+                timestamps.add(timestamp)
+            return timestamps
 
-        second_history = history_transaction_ids(requests[1])
-        if "integration-txn-1" not in second_history:
+        second_history = history_timestamps(requests[1])
+        if 1_700_000_000 not in second_history:
             raise AssertionError("second request did not include the first transaction")
 
-        same_timestamp_history = history_transaction_ids(requests[2])
-        if "integration-txn-1" not in same_timestamp_history:
+        same_timestamp_history = history_timestamps(requests[2])
+        if 1_700_000_000 not in same_timestamp_history:
             raise AssertionError("same-timestamp request lost the earlier timestamp history")
-        if "integration-txn-2" in same_timestamp_history:
+        if 1_700_000_001 in same_timestamp_history:
             raise AssertionError("same-timestamp transactions influenced one another")
 
-        fourth_history = history_transaction_ids(requests[3])
-        if not {"integration-txn-1", "integration-txn-2", "integration-txn-3"} <= fourth_history:
+        fourth_history = history_timestamps(requests[3])
+        if not {1_700_000_000, 1_700_000_001} <= fourth_history:
             raise AssertionError(f"later request did not include the completed timestamp group: {fourth_history}")
 
         print("PASS: Kafka -> Rust -> Redis history -> RiskForge stub -> processed topic")
