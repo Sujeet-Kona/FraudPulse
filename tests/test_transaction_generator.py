@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "stream-tools"))
 sys.path.insert(0, str(ROOT))
 
-from transaction_events import build_event  # noqa: E402
-from services.riskforge_contract import validate_transaction_envelope  # noqa: E402
+from transaction_events import build_event  # noqa: I001
+from services.riskforge_contract import validate_transaction_envelope
 
 
 class TransactionGeneratorTests(unittest.TestCase):
