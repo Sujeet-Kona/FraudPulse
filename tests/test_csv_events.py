@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "stream-tools"))
 sys.path.insert(0, str(ROOT))
 
-from csv_events import parse_csv_events  # noqa: E402
-from services.riskforge_contract import ContractError  # noqa: E402
+from csv_events import parse_csv_events  # noqa: I001
+from services.riskforge_contract import ContractError
 
 
 class CsvEventTests(unittest.TestCase):
