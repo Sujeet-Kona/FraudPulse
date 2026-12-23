@@ -53,7 +53,7 @@ Input Kafka values use this JSON envelope:
   "schema_version": "riskforge-transaction-v1",
   "transaction": {
     "TransactionID": "txn-000001",
-    "TransactionDT": 1700000000,
+    "TransactionDT": 1000000,
     "TransactionAmt": 125.50,
     "card1": 123456,
     "addr1": 315,
@@ -77,7 +77,7 @@ Input Kafka values use this JSON envelope:
 }
 ```
 
-`TransactionDT` is a non-negative integer measured in seconds; it is not an ISO timestamp. The demo generator uses Unix-time seconds plus a per-event sequence offset so a restarted generator does not move the event clock backward. RiskForge uses this field for point-in-time ordering and time windows. Transaction IDs must be non-empty and fit RiskForge's request constraints. Unknown fields and malformed values are rejected rather than silently mapped.
+`TransactionDT` is a non-negative integer of elapsed seconds on the same relative time scale used by RiskForge's offline IEEE-CIS feature pipeline; it is not Unix time or an ISO timestamp. The demo generator starts at `GENERATOR_START_DT` (default `1000000`) and increments this elapsed-time value per event. When restarting it against existing Redis history, set `GENERATOR_START_DT` above the last emitted value; do not reset the clock while retaining old history. Transaction IDs must be non-empty and fit RiskForge's request constraints. Unknown fields and malformed values are rejected rather than silently mapped.
 
 ## Processing flow
 
@@ -123,7 +123,7 @@ KAFKA_BROKER=localhost:19092 python stream-tools/publish_csv.py examples/sample_
 
 CSV input is limited to 10 MiB, validated against the same contract as live events, requires non-decreasing `TransactionDT` values, and is published in file order. The legacy engine's `transaction_id,user_id,amount,location` CSV schema is intentionally rejected because it cannot be scored by RiskForge without inventing a feature mapping.
 
-You can configure `TRANSACTIONS_PER_SECOND`, `SYNTHETIC_ANOMALY_RATE`, `TRANSACTION_COUNT`, `GENERATOR_SEED` and `GENERATOR_START_DT` in `.env`.
+You can configure `TRANSACTIONS_PER_SECOND`, `SYNTHETIC_ANOMALY_RATE`, `TRANSACTION_COUNT`, `GENERATOR_SEED` and `GENERATOR_START_DT` in `.env`. `GENERATOR_START_DT` is an elapsed-seconds offset, not a wall-clock timestamp; increase it before restarting the generator if the Redis history volume is retained.
 
 ### Endpoints
 
