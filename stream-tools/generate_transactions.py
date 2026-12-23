@@ -11,7 +11,7 @@ from pathlib import Path
 from confluent_kafka import KafkaException, Producer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from transaction_events import build_event  # noqa: I001
+from transaction_events import build_event
 
 
 def main() -> int:
