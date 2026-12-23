@@ -11,7 +11,7 @@ from confluent_kafka import KafkaException, Producer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from csv_events import MAX_CSV_BYTES, parse_csv_events  # noqa: E402
+from csv_events import MAX_CSV_BYTES, parse_csv_events  # noqa: I001
 
 
 def main() -> int:
