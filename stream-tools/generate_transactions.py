@@ -37,7 +37,9 @@ def main() -> int:
 
     rng = random.Random(seed)
     baselines: dict[int, float] = {}
-    base_timestamp = max(int(time.time()), int(os.getenv("GENERATOR_START_DT", "0")))
+    base_timestamp = int(os.getenv("GENERATOR_START_DT", "1000000"))
+    if base_timestamp < 0:
+        raise ValueError("GENERATOR_START_DT must be a non-negative elapsed-second value")
     sequence = 0
     delivery_errors: list[str] = []
 
