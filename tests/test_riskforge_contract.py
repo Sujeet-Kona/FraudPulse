@@ -1,8 +1,8 @@
 import unittest
 
 from services.riskforge_contract import (
-    ContractError,
     SCHEMA_VERSION,
+    ContractError,
     validate_transaction_envelope,
 )
 
