@@ -1,6 +1,6 @@
 # Streaming transaction contract
 
-**Status:** integrated source and contract-aware streaming tools are present on the integration branch. Latest-head CI and live runtime verification are still pending.
+**Status:** source integration is present and all current-head GitHub Actions jobs pass. Real-model runtime verification remains pending.
 **Compatibility target:** RiskForge's `behavioral-v1` feature contract.
 
 This document defines the event, history and retry contracts between FraudPulse and the imported RiskForge source under `riskforge/`.
@@ -43,7 +43,7 @@ Example values are illustrative only; they are not training data, production tra
 ## Field rules
 
 - `TransactionID`: non-empty stable string, maximum 64 characters; used for traceability and idempotency.
-- `TransactionDT`: non-negative integer seconds on one consistent timeline. ISO timestamps are invalid. All producers feeding one topic must use the same time scale. The demo generator uses Unix-time seconds plus a per-event sequence offset so restarts do not move the event clock backward.
+- `TransactionDT`: non-negative integer elapsed seconds on the same relative time scale used by RiskForge's offline IEEE-CIS feature pipeline. It is not Unix epoch time or an ISO timestamp. All producers feeding one topic must use the same relative time scale. The demo generator starts at `GENERATOR_START_DT` (default `1000000`) and increments it per event. When restarting against retained Redis history, advance `GENERATOR_START_DT` beyond the last emitted value.
 - `TransactionAmt`: non-negative finite amount.
 - `card1`: required integer card entity key.
 - `addr1` and `addr2`: nullable numeric address entity keys.
@@ -68,7 +68,7 @@ For a current timestamp `t`, the detector reads only:
 
 The upper bound is exclusive, so same-timestamp events cannot see one another and a retry cannot include its own event in its history. Card and address histories are unioned and deduplicated by `TransactionID`.
 
-**The input topic must have exactly one partition.** Compose creates `raw-transactions` with one partition and the Rust detector checks this at startup. The demo generator and CSV publisher use one fixed Kafka key. This is intentional: one globally ordered input partition is required for consistent point-in-time card and address history. The current design does not claim horizontally scalable multi-partition history correctness.
+**The input topic must have exactly one partition.** Compose creates `raw-transactions` with one partition and the Rust detector checks this at startup. The demo generator and CSV publisher use one fixed Kafka key. This preserves Kafka arrival order, but does not itself guarantee that `TransactionDT` values are non-decreasing. Producers must publish events in non-decreasing `TransactionDT` order; the current Rust detector does not independently reject a late/out-of-order timestamp. This is a known limitation for arbitrary external producers. The current design does not claim horizontally scalable multi-partition history correctness.
 
 RiskForge rejects requests containing more than 2,000 history rows. FraudPulse checks each Redis source before loading it, then checks the deduplicated union. It dead-letters an over-limit event rather than silently truncating history and changing model features.
 
@@ -130,6 +130,6 @@ The integration branch contains:
 - Opt-in synthetic generation, bounded CSV publishing, a stream observer and provisioned Prometheus/Grafana monitoring.
 - Separate RiskForge CI for backend tests, PostgreSQL migrations, frontend tests/build and browser review E2E, plus FraudPulse image-build CI.
 
-At an earlier checkpoint (commit `d38c8d7eee5ecd05b25c7386b623ca5706e4d4ef`), GitHub Actions passed FraudPulse contract tests, Compose validation and Rust tests, as well as RiskForge backend/migration tests, frontend tests/build and browser review E2E. Additional CSV, artifact-installer and image-build changes were made after that checkpoint; their latest-head checks must pass before sign-off.
+At current head `1a958e9ed6826ec3b3842f1efeca013de03ecf8b`, both GitHub Actions workflows pass: FraudPulse contract tests, Rust tests, real Redpanda/Redis integration smoke, Compose validation and all service-image builds; RiskForge backend/migration tests, frontend tests/build and browser review E2E.
 
-An integration smoke suite now starts real Redpanda and Redis with a deterministic RiskForge HTTP stub. It verifies processed output, card/address history inclusion and permanent-422 dead-lettering through the Rust detector. This does not verify the actual RiskForge model or serving artifact. Still outstanding: latest-head CI, all service-image builds, full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity. Do not describe this project as deployment-ready until those checks pass.
+An integration smoke suite starts real Redpanda and Redis with a deterministic RiskForge HTTP stub. It verifies processed output, card/address history inclusion and permanent-422 dead-lettering through the Rust detector. This does not verify the actual RiskForge model or serving artifact. Still outstanding: full Compose startup with the authorized artifact, real RiskForge inference, ALLOW/REVIEW/BLOCK behavior, and offline/API parity. Do not describe this project as deployment-ready until those checks pass.
