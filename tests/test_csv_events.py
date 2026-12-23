@@ -37,7 +37,7 @@ class CsvEventTests(unittest.TestCase):
             b"transaction_id,user_id,amount,location\n"
             b"old-1,user-1,12.5,NY\n"
         )
-        with self.assertRaisesRegex(ContractError, "unsupported columns"):
+        with self.assertRaisesRegex(ContractError, "missing required columns"):
             parse_csv_events(content)
 
     def test_rejects_invalid_numeric_values(self) -> None:
