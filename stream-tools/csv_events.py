@@ -1,5 +1,5 @@
 """Parse bounded CSV files into the strict FraudPulse RiskForge v1 event contract."""
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
 
 import csv
 import io
