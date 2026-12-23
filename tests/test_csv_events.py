@@ -15,10 +15,10 @@ from services.riskforge_contract import ContractError
 class CsvEventTests(unittest.TestCase):
     def test_parses_valid_rows_in_file_order(self) -> None:
         content = (
-            "TransactionID,TransactionDT,TransactionAmt,card1,addr1,addr2,ProductCD\n"
-            "csv-1,100,12.5,101,20,30,W\n"
-            "csv-2,101,22.5,102,21,31,C\n"
-        ).encode()
+            b"TransactionID,TransactionDT,TransactionAmt,card1,addr1,addr2,ProductCD\n"
+            b"csv-1,100,12.5,101,20,30,W\n"
+            b"csv-2,101,22.5,102,21,31,C\n"
+        )
         events = parse_csv_events(content)
         self.assertEqual([e["transaction"]["TransactionID"] for e in events], ["csv-1", "csv-2"])
         self.assertEqual(events[0]["transaction"]["ProductCD"], "W")
@@ -34,26 +34,26 @@ class CsvEventTests(unittest.TestCase):
 
     def test_rejects_legacy_original_engine_columns(self) -> None:
         content = (
-            "transaction_id,user_id,amount,location\n"
-            "old-1,user-1,12.5,NY\n"
-        ).encode()
+            b"transaction_id,user_id,amount,location\n"
+            b"old-1,user-1,12.5,NY\n"
+        )
         with self.assertRaisesRegex(ContractError, "unsupported columns"):
             parse_csv_events(content)
 
     def test_rejects_invalid_numeric_values(self) -> None:
         content = (
-            "TransactionID,TransactionDT,TransactionAmt,card1\n"
-            "csv-1,not-an-int,12.5,101\n"
-        ).encode()
+            b"TransactionID,TransactionDT,TransactionAmt,card1\n"
+            b"csv-1,not-an-int,12.5,101\n"
+        )
         with self.assertRaisesRegex(ContractError, "invalid numeric"):
             parse_csv_events(content)
 
     def test_rejects_out_of_order_timestamps(self) -> None:
         content = (
-            "TransactionID,TransactionDT,TransactionAmt,card1\n"
-            "csv-1,101,12.5,101\n"
-            "csv-2,100,13.5,102\n"
-        ).encode()
+            b"TransactionID,TransactionDT,TransactionAmt,card1\n"
+            b"csv-1,101,12.5,101\n"
+            b"csv-2,100,13.5,102\n"
+        )
         with self.assertRaisesRegex(ContractError, "non-decreasing"):
             parse_csv_events(content)
 
