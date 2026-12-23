@@ -17,13 +17,13 @@ class TransactionGeneratorTests(unittest.TestCase):
     def test_generated_event_matches_versioned_contract(self) -> None:
         event = build_event(
             sequence=0,
-            base_timestamp=1_800_000_000,
+            base_timestamp=1_000_000,
             rng=random.Random(42),
             baselines={},
         )
         validated = validate_transaction_envelope(event)
         self.assertEqual(validated["schema_version"], "riskforge-transaction-v1")
-        self.assertEqual(validated["transaction"]["TransactionDT"], 1_800_000_000)
+        self.assertEqual(validated["transaction"]["TransactionDT"], 1_000_000)
 
     def test_events_have_strictly_increasing_timestamps(self) -> None:
         rng = random.Random(7)
