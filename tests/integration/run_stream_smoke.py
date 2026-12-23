@@ -132,19 +132,27 @@ def main() -> int:
         if len(requests) != 4:
             raise AssertionError(f"expected four RiskForge calls, received {len(requests)}")
 
-        second_history = {row["TransactionID"] for row in requests[1]["history"]}
+        def history_transaction_ids(request: dict) -> set[str]:
+            ids = set()
+            for row in request["history"]:
+                transaction = row.get("transaction", row)
+                transaction_id = transaction.get("TransactionID")
+                if transaction_id is None:
+                    raise AssertionError(f"history row omitted TransactionID: {row}")
+                ids.add(transaction_id)
+            return ids
+
+        second_history = history_transaction_ids(requests[1])
         if "integration-txn-1" not in second_history:
             raise AssertionError("second request did not include the first transaction")
 
-        same_timestamp_history = {
-            row["TransactionID"] for row in requests[2]["history"]
-        }
+        same_timestamp_history = history_transaction_ids(requests[2])
         if "integration-txn-1" not in same_timestamp_history:
             raise AssertionError("same-timestamp request lost the earlier timestamp history")
         if "integration-txn-2" in same_timestamp_history:
             raise AssertionError("same-timestamp transactions influenced one another")
 
-        fourth_history = {row["TransactionID"] for row in requests[3]["history"]}
+        fourth_history = history_transaction_ids(requests[3])
         if not {"integration-txn-1", "integration-txn-2", "integration-txn-3"} <= fourth_history:
             raise AssertionError(f"later request did not include the completed timestamp group: {fourth_history}")
 
