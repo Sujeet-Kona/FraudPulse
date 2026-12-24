@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = json.loads(raw)
             if not isinstance(request, dict):
-                raise ValueError("request must be a JSON object")
+                raise TypeError("request must be a JSON object")
             request_hash = canonical_hash(request)
         except (ValueError, TypeError, json.JSONDecodeError):
             self._send(400, {"detail": "invalid JSON request"})
