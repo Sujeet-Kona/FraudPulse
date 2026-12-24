@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   contract-tests:
     runs-on: ubuntu-latest
@@ -31,11 +34,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build tools
         run: sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libssl-dev
-      # Generate the lockfile with the CI toolchain once, then publish it as
-      # an artifact so it can be committed without hand-authoring dependency
-      # resolution. Subsequent runs use --locked and fail on drift.
-      - name: Resolve and generate FraudPulse Cargo.lock
+      # Generate the lockfile only for the initial bootstrap. Once committed,
+      # keep it untouched so --locked validates the exact reviewed resolution.
+      - name: Detect committed Cargo.lock
+        id: cargo-lock
+        run: |
+          if test -s rust-detector/Cargo.lock; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate Cargo.lock during initial bootstrap
+        if: steps.cargo-lock.outputs.exists == 'false'
         run: cargo generate-lockfile --manifest-path rust-detector/Cargo.toml
+      - name: Verify Cargo.lock exists
+        run: test -s rust-detector/Cargo.lock
       - name: Publish resolved Cargo.lock for repository check-in
         uses: actions/upload-artifact@v4
         with:
@@ -47,6 +60,14 @@ jobs:
         run: cargo check --locked --manifest-path rust-detector/Cargo.toml
       - name: Run Rust tests with locked dependencies
         run: cargo test --locked --manifest-path rust-detector/Cargo.toml
+      - name: Commit bootstrapped Cargo.lock to the branch
+        if: github.event_name == 'push' && steps.cargo-lock.outputs.exists == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust-detector/Cargo.lock
+          git commit -m "build: lock Rust detector dependencies"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
   compose-config:
     runs-on: ubuntu-latest
