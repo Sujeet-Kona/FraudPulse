@@ -102,31 +102,40 @@ def main() -> int:
         if not consumer.assignment():
             raise TimeoutError("Kafka observer did not receive a partition assignment")
 
-        first = event("integration-txn-1", 1_700_000_000)
+        first = event("integration-txn-1", 1_000_000)
         publish(producer, first)
         first_output = receive_topic(consumer, PROCESSED)
         if first_output.get("risk_assessment", {}).get("decision") != "ALLOW":
             raise AssertionError(f"unexpected mock assessment: {first_output}")
 
-        second = event("integration-txn-2", 1_700_000_001)
+        second = event("integration-txn-2", 1_000_001)
         publish(producer, second)
         second_output = receive_topic(consumer, PROCESSED)
         if second_output.get("risk_assessment", {}).get("decision") != "ALLOW":
             raise AssertionError(f"unexpected mock assessment: {second_output}")
 
         # A transaction sharing the second event's timestamp must not see it.
-        same_timestamp = event("integration-txn-3", 1_700_000_001)
+        same_timestamp = event("integration-txn-3", 1_000_001)
         publish(producer, same_timestamp)
         same_timestamp_output = receive_topic(consumer, PROCESSED)
         if same_timestamp_output.get("risk_assessment", {}).get("decision") != "ALLOW":
             raise AssertionError(f"unexpected mock assessment: {same_timestamp_output}")
 
         http_json("/__admin/status", {"status": 422})
-        fourth = event("integration-txn-4", 1_700_000_002)
+        fourth = event("integration-txn-4", 1_000_002)
         publish(producer, fourth)
         dead_letter = receive_topic(consumer, DLQ)
         if "422" not in json.dumps(dead_letter):
             raise AssertionError(f"dead-letter record omitted HTTP 422 reason: {dead_letter}")
+
+        # The last successfully scored timestamp is 1_000_001: the 422 event
+        # does not advance the watermark. A newly arriving older event must
+        # be dead-lettered before RiskForge is called.
+        late = event("integration-txn-late", 1_000_000)
+        publish(producer, late)
+        late_dead_letter = receive_topic(consumer, DLQ)
+        if "older than the last successfully scored event" not in json.dumps(late_dead_letter):
+            raise AssertionError(f"out-of-order event was not rejected by the timestamp watermark: {late_dead_letter}")
 
         requests = http_json("/__admin/requests")["requests"]
         if len(requests) != 4:
@@ -145,22 +154,23 @@ def main() -> int:
             return timestamps
 
         second_history = history_timestamps(requests[1])
-        if 1_700_000_000 not in second_history:
+        if 1_000_000 not in second_history:
             raise AssertionError("second request did not include the first transaction")
 
         same_timestamp_history = history_timestamps(requests[2])
-        if 1_700_000_000 not in same_timestamp_history:
+        if 1_000_000 not in same_timestamp_history:
             raise AssertionError("same-timestamp request lost the earlier timestamp history")
-        if 1_700_000_001 in same_timestamp_history:
+        if 1_000_001 in same_timestamp_history:
             raise AssertionError("same-timestamp transactions influenced one another")
 
         fourth_history = history_timestamps(requests[3])
-        if not {1_700_000_000, 1_700_000_001} <= fourth_history:
+        if not {1_000_000, 1_000_001} <= fourth_history:
             raise AssertionError(f"later request did not include the completed timestamp group: {fourth_history}")
 
         print("PASS: Kafka -> Rust -> Redis history -> RiskForge stub -> processed topic")
         print("PASS: same-timestamp transactions do not influence one another")
         print("PASS: permanent RiskForge 422 -> dead-letter topic")
+        print("PASS: out-of-order TransactionDT -> dead-letter before inference")
         return 0
     finally:
         consumer.close()
