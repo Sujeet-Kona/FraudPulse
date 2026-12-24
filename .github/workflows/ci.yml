@@ -31,10 +31,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build tools
         run: sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libssl-dev
-      - name: Check Rust detector
-        run: cargo check --manifest-path rust-detector/Cargo.toml
-      - name: Run Rust tests
-        run: cargo test --manifest-path rust-detector/Cargo.toml
+      # Generate the lockfile with the CI toolchain once, then publish it as
+      # an artifact so it can be committed without hand-authoring dependency
+      # resolution. Subsequent runs use --locked and fail on drift.
+      - name: Resolve and generate FraudPulse Cargo.lock
+        run: cargo generate-lockfile --manifest-path rust-detector/Cargo.toml
+      - name: Publish resolved Cargo.lock for repository check-in
+        uses: actions/upload-artifact@v4
+        with:
+          name: fraudpulse-cargo-lockfile
+          path: rust-detector/Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
+      - name: Check Rust detector with locked dependencies
+        run: cargo check --locked --manifest-path rust-detector/Cargo.toml
+      - name: Run Rust tests with locked dependencies
+        run: cargo test --locked --manifest-path rust-detector/Cargo.toml
 
   compose-config:
     runs-on: ubuntu-latest
