@@ -1,16 +1,23 @@
 use anyhow::{anyhow, Context, Result};
+use lazy_static::lazy_static;
+use prometheus::{
+    register_counter, register_histogram, register_int_counter_vec, Counter, Encoder, Histogram,
+    IntCounterVec, TextEncoder,
+};
 use rdkafka::{
     config::ClientConfig,
     consumer::{CommitMode, Consumer, StreamConsumer},
-    message::{Message, BorrowedMessage},
+    message::{BorrowedMessage, Message},
     producer::{FutureProducer, FutureRecord},
 };
 use redis::AsyncCommands;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, env, time::{Duration, Instant}};
-use lazy_static::lazy_static;
-use prometheus::{register_counter, register_histogram, register_int_counter_vec, Counter, Encoder, Histogram, IntCounterVec, TextEncoder};
+use std::{
+    collections::BTreeMap,
+    env,
+    time::{Duration, Instant},
+};
 use warp::Filter;
 
 lazy_static! {
@@ -27,31 +34,66 @@ const MAX_HISTORY_TRANSACTIONS: usize = 2_000;
 const REQUEST_SNAPSHOT_TTL_SECONDS: usize = 7 * 24 * 60 * 60;
 
 fn required_str<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow!("{key} must be a non-empty string"))
 }
 
 fn required_i64(value: &Value, key: &str) -> Result<i64> {
-    value.get(key).and_then(Value::as_i64).filter(|n| *n >= 0)
+    value
+        .get(key)
+        .and_then(Value::as_i64)
+        .filter(|n| *n >= 0)
         .ok_or_else(|| anyhow!("{key} must be a non-negative integer"))
 }
 
 fn required_number(value: &Value, key: &str) -> Result<f64> {
-    value.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
         .ok_or_else(|| anyhow!("{key} must be a finite non-negative number"))
 }
 
 fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
-    let envelope = event.as_object().ok_or_else(|| anyhow!("event envelope must be an object"))?;
-    if envelope.len() != 2 || event.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
-        return Err(anyhow!("event envelope must contain only the supported schema_version and transaction"));
+    let envelope = event
+        .as_object()
+        .ok_or_else(|| anyhow!("event envelope must be an object"))?;
+    if envelope.len() != 2
+        || event.get("schema_version").and_then(Value::as_str) != Some(SCHEMA_VERSION)
+    {
+        return Err(anyhow!(
+            "event envelope must contain only the supported schema_version and transaction"
+        ));
     }
-    let tx = event.get("transaction").and_then(Value::as_object)
+    let tx = event
+        .get("transaction")
+        .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("transaction must be an object"))?;
     let allowed = [
-        "TransactionID", "TransactionDT", "TransactionAmt", "card1", "addr1", "addr2",
-        "ProductCD", "card6", "P_emaildomain", "R_emaildomain",
-        "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15",
+        "TransactionID",
+        "TransactionDT",
+        "TransactionAmt",
+        "card1",
+        "addr1",
+        "addr2",
+        "ProductCD",
+        "card6",
+        "P_emaildomain",
+        "R_emaildomain",
+        "C1",
+        "C2",
+        "C11",
+        "C13",
+        "D2",
+        "D3",
+        "D4",
+        "D8",
+        "D10",
+        "D11",
+        "D15",
     ];
     if let Some(unknown) = tx.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(anyhow!("unknown transaction field: {unknown}"));
@@ -64,7 +106,9 @@ fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
     required_i64(&tx_value, "TransactionDT")?;
     required_number(&tx_value, "TransactionAmt")?;
     if !tx.get("card1").is_some_and(Value::is_i64) {
-        return Err(anyhow!("card1 must be an integer, matching RiskForge's request schema"));
+        return Err(anyhow!(
+            "card1 must be an integer, matching RiskForge's request schema"
+        ));
     }
     for field in ["ProductCD", "card6", "P_emaildomain", "R_emaildomain"] {
         if let Some(value) = tx.get(field) {
@@ -73,7 +117,9 @@ fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
             }
         }
     }
-    for field in ["addr1", "addr2", "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15"] {
+    for field in [
+        "addr1", "addr2", "C1", "C2", "C11", "C13", "D2", "D3", "D4", "D8", "D10", "D11", "D15",
+    ] {
         if let Some(value) = tx.get(field) {
             if !value.is_null() && !value.as_f64().is_some_and(|number| number.is_finite()) {
                 return Err(anyhow!("{field} must be a finite number or null"));
@@ -85,7 +131,10 @@ fn validate_event(event: &Value) -> Result<&Map<String, Value>> {
 
 fn is_retryable_status(status: StatusCode) -> bool {
     status.is_server_error()
-        || matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS)
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS
+        )
 }
 
 async fn history_source_exceeds_limit(
@@ -191,7 +240,10 @@ async fn load_or_store_request_snapshot(
 
 fn redis_keys(tx: &Map<String, Value>) -> Vec<String> {
     let mut keys = vec![format!("riskforge:v1:card1:{}", tx["card1"])];
-    if let (Some(a1), Some(a2)) = (tx.get("addr1").and_then(Value::as_f64), tx.get("addr2").and_then(Value::as_f64)) {
+    if let (Some(a1), Some(a2)) = (
+        tx.get("addr1").and_then(Value::as_f64),
+        tx.get("addr2").and_then(Value::as_f64),
+    ) {
         keys.push(format!("riskforge:v1:address:{a1}:{a2}"));
     }
     keys
@@ -216,15 +268,20 @@ async fn load_history(
             let id = required_str(&previous, "TransactionID")?.to_owned();
             let timestamp = required_i64(&previous, "TransactionDT")?;
             if timestamp >= now {
-                return Err(anyhow!("Redis returned non-prior history; refusing to score"));
+                return Err(anyhow!(
+                    "Redis returned non-prior history; refusing to score"
+                ));
             }
-            unique.insert(id, json!({
-                "TransactionDT": timestamp,
-                "TransactionAmt": required_number(&previous, "TransactionAmt")?,
-                "card1": previous.get("card1").cloned(),
-                "addr1": previous.get("addr1").cloned().unwrap_or(Value::Null),
-                "addr2": previous.get("addr2").cloned().unwrap_or(Value::Null)
-            }));
+            unique.insert(
+                id,
+                json!({
+                    "TransactionDT": timestamp,
+                    "TransactionAmt": required_number(&previous, "TransactionAmt")?,
+                    "card1": previous.get("card1").cloned(),
+                    "addr1": previous.get("addr1").cloned().unwrap_or(Value::Null),
+                    "addr2": previous.get("addr2").cloned().unwrap_or(Value::Null)
+                }),
+            );
         }
     }
     Ok(unique.into_values().collect())
@@ -235,7 +292,9 @@ async fn store_history(conn: &mut redis::aio::Connection, tx: &Map<String, Value
     let member = serde_json::to_string(&Value::Object(tx.clone()))?;
     for key in redis_keys(tx) {
         let _: () = conn.zadd(&key, &member, timestamp).await?;
-        let _: () = conn.zrembyscore(&key, "-inf", timestamp - HISTORY_SECONDS).await?;
+        let _: () = conn
+            .zrembyscore(&key, "-inf", timestamp - HISTORY_SECONDS)
+            .await?;
         let _: () = conn.expire(&key, 172_800).await?;
     }
     Ok(())
@@ -267,10 +326,15 @@ async fn dead_letter(
         "raw_payload_hex": hex_encode(payload),
     });
     let encoded = serde_json::to_vec(&record)?;
-    producer.send(
-        FutureRecord::to(topic).key("invalid-event").payload(&encoded),
-        Duration::from_secs(5),
-    ).await.map_err(|(error, _)| anyhow!("dead-letter publish failed: {error}"))?;
+    producer
+        .send(
+            FutureRecord::to(topic)
+                .key("invalid-event")
+                .payload(&encoded),
+            Duration::from_secs(5),
+        )
+        .await
+        .map_err(|(error, _)| anyhow!("dead-letter publish failed: {error}"))?;
     consumer.commit_message(message, CommitMode::Sync)?;
     TX_DEAD_LETTERED.inc();
     Ok(())
@@ -281,7 +345,9 @@ async fn main() -> Result<()> {
     let metrics_route = warp::path("metrics").map(|| {
         let encoder = TextEncoder::new();
         let mut buffer = Vec::new();
-        encoder.encode(&prometheus::gather(), &mut buffer).expect("encode Prometheus metrics");
+        encoder
+            .encode(&prometheus::gather(), &mut buffer)
+            .expect("encode Prometheus metrics");
         String::from_utf8(buffer).expect("Prometheus metrics are UTF-8")
     });
     tokio::spawn(warp::serve(metrics_route).run(([0, 0, 0, 0], 8001)));
@@ -289,12 +355,17 @@ async fn main() -> Result<()> {
     let broker = env::var("KAFKA_BROKER").unwrap_or_else(|_| "redpanda:9092".into());
     let input = env::var("KAFKA_TOPIC").unwrap_or_else(|_| "raw-transactions".into());
     let output = env::var("OUT_TOPIC").unwrap_or_else(|_| "processed-transactions".into());
-    let dead_letter_topic = env::var("DLQ_TOPIC").unwrap_or_else(|_| "fraudpulse-dead-letter".into());
+    let dead_letter_topic =
+        env::var("DLQ_TOPIC").unwrap_or_else(|_| "fraudpulse-dead-letter".into());
     let redis_url = env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379/".into());
-    let riskforge_url = env::var("RISKFORGE_URL").unwrap_or_else(|_| "http://riskforge:8000/v1/risk/score".into());
+    let riskforge_url =
+        env::var("RISKFORGE_URL").unwrap_or_else(|_| "http://riskforge:8000/v1/risk/score".into());
 
     let redis_client = redis::Client::open(redis_url)?;
-    let mut redis_conn = redis_client.get_async_connection().await.context("connecting to Redis")?;
+    let mut redis_conn = redis_client
+        .get_async_connection()
+        .await
+        .context("connecting to Redis")?;
     let http = Client::builder().timeout(Duration::from_secs(5)).build()?;
     let consumer: StreamConsumer = ClientConfig::new()
         .set("bootstrap.servers", &broker)
@@ -302,7 +373,9 @@ async fn main() -> Result<()> {
         .set("auto.offset.reset", "earliest")
         .set("enable.auto.commit", "false")
         .create()?;
-    let producer: FutureProducer = ClientConfig::new().set("bootstrap.servers", &broker).create()?;
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", &broker)
+        .create()?;
     let metadata = consumer.fetch_metadata(Some(&input), Duration::from_secs(5))?;
     let partition_count = metadata
         .topics()
@@ -317,7 +390,9 @@ async fn main() -> Result<()> {
     }
     consumer.subscribe(&[&input])?;
 
-    eprintln!("FraudPulse detector started: {input} -> {output}; malformed events -> {dead_letter_topic}");
+    eprintln!(
+        "FraudPulse detector started: {input} -> {output}; malformed events -> {dead_letter_topic}"
+    );
     loop {
         let message = consumer.recv().await?;
         let started = Instant::now();
@@ -326,14 +401,30 @@ async fn main() -> Result<()> {
         let event: Value = match serde_json::from_slice(payload) {
             Ok(event) => event,
             Err(error) => {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload, &format!("invalid JSON: {error}")).await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    &format!("invalid JSON: {error}"),
+                )
+                .await?;
                 continue;
             }
         };
         let tx = match validate_event(&event) {
             Ok(tx) => tx,
             Err(error) => {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload, &error.to_string()).await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    &error.to_string(),
+                )
+                .await?;
                 continue;
             }
         };
@@ -343,62 +434,112 @@ async fn main() -> Result<()> {
         // A persisted snapshot identifies an event already admitted to the
         // ordered stream; retries must bypass the watermark check even if the
         // watermark advanced before a later publish/commit failure.
-        if existing_snapshot.is_none()
-            && reject_out_of_order_timestamp(&mut redis_conn, tx).await?
+        if existing_snapshot.is_none() && reject_out_of_order_timestamp(&mut redis_conn, tx).await?
         {
-            dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                "TransactionDT is older than the last successfully scored event").await?;
+            dead_letter(
+                &producer,
+                &consumer,
+                &message,
+                &dead_letter_topic,
+                payload,
+                "TransactionDT is older than the last successfully scored event",
+            )
+            .await?;
             continue;
         }
         let request = if let Some(snapshot) = existing_snapshot {
             if snapshot.get("transaction") != Some(&Value::Object(tx.clone())) {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                    "TransactionID was reused with a different transaction payload").await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    "TransactionID was reused with a different transaction payload",
+                )
+                .await?;
                 continue;
             }
             snapshot
         } else {
             if history_source_exceeds_limit(&mut redis_conn, tx).await? {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                    "prior history exceeds RiskForge's per-key 2000-transaction limit").await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    "prior history exceeds RiskForge's per-key 2000-transaction limit",
+                )
+                .await?;
                 continue;
             }
             let history = load_history(&mut redis_conn, tx).await?;
             if history.len() > MAX_HISTORY_TRANSACTIONS {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                    "deduplicated prior history exceeds RiskForge's 2000-transaction limit").await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    "deduplicated prior history exceeds RiskForge's 2000-transaction limit",
+                )
+                .await?;
                 continue;
             }
-            let candidate = json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
-            match load_or_store_request_snapshot(&mut redis_conn, &snapshot_key, &candidate).await? {
+            let candidate =
+                json!({"transaction": Value::Object(tx.clone()), "history": history, "top_k": 3});
+            match load_or_store_request_snapshot(&mut redis_conn, &snapshot_key, &candidate).await?
+            {
                 Some(snapshot) => snapshot,
                 None => {
-                    dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                        "TransactionID was reused with a different transaction payload").await?;
+                    dead_letter(
+                        &producer,
+                        &consumer,
+                        &message,
+                        &dead_letter_topic,
+                        payload,
+                        "TransactionID was reused with a different transaction payload",
+                    )
+                    .await?;
                     continue;
                 }
             }
         };
 
         let idempotency_key = format!("fraudpulse-{}", key);
-        let response = http.post(&riskforge_url)
+        let response = http
+            .post(&riskforge_url)
             .header("Idempotency-Key", idempotency_key)
             .json(&request)
-            .send().await
+            .send()
+            .await
             .context("RiskForge inference request failed")?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             let detail = body.chars().take(1024).collect::<String>();
             if status.is_client_error() && !is_retryable_status(status) {
-                dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
-                    &format!("RiskForge permanent HTTP {status}: {detail}")).await?;
+                dead_letter(
+                    &producer,
+                    &consumer,
+                    &message,
+                    &dead_letter_topic,
+                    payload,
+                    &format!("RiskForge permanent HTTP {status}: {detail}"),
+                )
+                .await?;
                 continue;
             }
             return Err(anyhow!("RiskForge temporary HTTP {status}: {detail}"));
         }
-        let assessment: Value = response.json().await.context("invalid RiskForge response")?;
-        let decision = assessment.get("decision").and_then(Value::as_str)
+        let assessment: Value = response
+            .json()
+            .await
+            .context("invalid RiskForge response")?;
+        let decision = assessment
+            .get("decision")
+            .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| anyhow!("RiskForge response omitted decision"))?;
         if !["ALLOW", "REVIEW", "BLOCK"].contains(&decision.as_str()) {
@@ -418,10 +559,15 @@ async fn main() -> Result<()> {
 
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
-        producer.send(
-            FutureRecord::to(&output).key(&key).payload(&serde_json::to_vec(&result)?),
-            Duration::from_secs(5),
-        ).await.map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
+        producer
+            .send(
+                FutureRecord::to(&output)
+                    .key(&key)
+                    .payload(&serde_json::to_vec(&result)?),
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
 
         TX_SCORED.inc();
         DECISIONS.with_label_values(&[&decision]).inc();
@@ -476,7 +622,10 @@ mod tests {
     fn rejects_unknown_transaction_fields() {
         let mut event = valid_event();
         event["transaction"]["is_fraud"] = json!(1);
-        assert!(validate_event(&event).unwrap_err().to_string().contains("unknown transaction field"));
+        assert!(validate_event(&event)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown transaction field"));
     }
 
     #[test]

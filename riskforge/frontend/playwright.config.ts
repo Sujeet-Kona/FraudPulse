@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const database = process.env.DATABASE_URL;
+const python = process.env.RISKFORGE_PYTHON || "python";
 if (!database) throw new Error("Set DATABASE_URL to the disposable riskforge_e2e database.");
 const parsed = new URL(database);
 if (parsed.pathname !== "/riskforge_e2e" || !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) {
@@ -30,8 +31,13 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: "python -m uvicorn app.main:app --host 127.0.0.1 --port 8010",
+      command: `${python} -m uvicorn app.main:app --host 127.0.0.1 --port 8010`,
       cwd: root,
+      env: {
+        RISKFORGE_ARTIFACT_PATH: fileURLToPath(
+          new URL("../../artifacts/serving/riskforge_serving_artifact.joblib", import.meta.url)
+        ),
+      },
       url: "http://127.0.0.1:8010/v1/audit/decisions",
       reuseExistingServer: false,
       timeout: 60_000,

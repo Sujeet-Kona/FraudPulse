@@ -13,9 +13,9 @@ services:
       - --kafka-addr
       - internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr
-      - internal://redpanda:9092,external://localhost:19092
+      - internal://redpanda:9092,external://localhost:29092
     ports:
-      - "19092:19092"
+      - "29092:19092"
 
   redpanda-topic-init:
     image: docker.redpanda.com/redpandadata/redpanda:v24.3.7
@@ -44,7 +44,7 @@ services:
       context: .
       dockerfile: Dockerfile.mock-riskforge
     ports:
-      - "18000:8000"
+      - "28000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 2s
@@ -70,5 +70,5 @@ services:
       redpanda-topic-init:
         condition: service_completed_successfully
     ports:
-      - "18001:8001"
+      - "28001:8001"
     restart: unless-stopped

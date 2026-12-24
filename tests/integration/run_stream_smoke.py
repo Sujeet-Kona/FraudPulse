@@ -9,8 +9,8 @@ from urllib.error import URLError
 
 from confluent_kafka import Consumer, Producer
 
-BROKER = "localhost:19092"
-ADMIN = "http://localhost:18000"
+BROKER = "localhost:29092"
+ADMIN = "http://localhost:28000"
 PROCESSED = "processed-transactions"
 DLQ = "fraudpulse-dead-letter"
 RAW = "raw-transactions"
@@ -79,7 +79,7 @@ def receive_topic(consumer: Consumer, expected_topic: str, timeout: float = 30) 
 def main() -> int:
     wait_until(lambda: http_json("/health").get("status") == "ok", 45, "mock RiskForge health")
     wait_until(
-        lambda: urllib.request.urlopen("http://localhost:18001/metrics", timeout=2).status == 200,
+        lambda: urllib.request.urlopen("http://localhost:28001/metrics", timeout=2).status == 200,
         60,
         "Rust detector metrics endpoint",
     )
@@ -107,6 +107,49 @@ def main() -> int:
         first_output = receive_topic(consumer, PROCESSED)
         if first_output.get("risk_assessment", {}).get("decision") != "ALLOW":
             raise AssertionError(f"unexpected mock assessment: {first_output}")
+
+        # Exact replay: same transaction and same point-in-time history.
+        publish(producer, first)
+        replay_output = receive_topic(consumer, PROCESSED)
+        if replay_output.get("risk_assessment", {}).get("decision") != "ALLOW":
+            raise AssertionError(f"unexpected replay assessment: {replay_output}")
+
+        replay_state = http_json("/__admin/state")
+        if len(replay_state["attempts"]) != 2:
+            raise AssertionError("exact replay did not produce a second HTTP attempt")
+        if len(replay_state["scored_requests"]) != 1:
+            raise AssertionError("exact replay was scored more than once")
+        if replay_state["idempotency_records"] != 1:
+            raise AssertionError("exact replay created an extra idempotency record")
+
+        attempts = replay_state["attempts"]
+        if attempts[0]["idempotency_key"] != attempts[1]["idempotency_key"]:
+            raise AssertionError("exact replay changed its idempotency key")
+        if attempts[0]["request_hash"] != attempts[1]["request_hash"]:
+            raise AssertionError("exact replay changed its canonical request hash")
+
+        # Reusing the same transaction ID with a changed payload must conflict.
+        changed = json.loads(json.dumps(first))
+        changed["transaction"]["TransactionAmt"] += 1.0
+        publish(producer, changed)
+        conflict_dead_letter = receive_topic(consumer, DLQ)
+        conflict_error = conflict_dead_letter.get("error", "")
+        if not conflict_error.startswith("RiskForge permanent HTTP 409"):
+            raise AssertionError(
+                f"changed payload did not produce HTTP 409 DLQ: {conflict_dead_letter}"
+            )
+
+        conflict_state = http_json("/__admin/state")
+        if len(conflict_state["scored_requests"]) != 1:
+            raise AssertionError("conflicting payload was incorrectly scored")
+        if conflict_state["idempotency_records"] != 1:
+            raise AssertionError("conflicting payload changed idempotency records")
+
+        conflict_attempts = conflict_state["attempts"]
+        if conflict_attempts[0]["idempotency_key"] != conflict_attempts[2]["idempotency_key"]:
+            raise AssertionError("changed payload did not reuse the original idempotency key")
+        if conflict_attempts[0]["request_hash"] == conflict_attempts[2]["request_hash"]:
+            raise AssertionError("changed payload unexpectedly retained the original request hash")
 
         second = event("integration-txn-2", 1_000_001)
         publish(producer, second)
@@ -138,8 +181,18 @@ def main() -> int:
             raise AssertionError(f"out-of-order event was not rejected by the timestamp watermark: {late_dead_letter}")
 
         requests = http_json("/__admin/requests")["requests"]
-        if len(requests) != 4:
-            raise AssertionError(f"expected four RiskForge calls, received {len(requests)}")
+        if len(requests) != 6:
+            raise AssertionError(f"expected six RiskForge calls, received {len(requests)}")
+
+        state = http_json("/__admin/state")
+        if len(state["scored_requests"]) != 3:
+            raise AssertionError(
+                f"expected three new scoring operations, got {len(state['scored_requests'])}"
+            )
+        if state["idempotency_records"] != 3:
+            raise AssertionError(
+                f"expected three idempotency records, got {state['idempotency_records']}"
+            )
 
         # RiskForge history rows intentionally contain model input fields, not TransactionID.
         # Use TransactionDT to verify the strict point-in-time window at the API boundary.
@@ -153,21 +206,23 @@ def main() -> int:
                 timestamps.add(timestamp)
             return timestamps
 
-        second_history = history_timestamps(requests[1])
+        second_history = history_timestamps(requests[3])
         if 1_000_000 not in second_history:
             raise AssertionError("second request did not include the first transaction")
 
-        same_timestamp_history = history_timestamps(requests[2])
+        same_timestamp_history = history_timestamps(requests[4])
         if 1_000_000 not in same_timestamp_history:
             raise AssertionError("same-timestamp request lost the earlier timestamp history")
         if 1_000_001 in same_timestamp_history:
             raise AssertionError("same-timestamp transactions influenced one another")
 
-        fourth_history = history_timestamps(requests[3])
+        fourth_history = history_timestamps(requests[5])
         if not {1_000_000, 1_000_001} <= fourth_history:
             raise AssertionError(f"later request did not include the completed timestamp group: {fourth_history}")
 
         print("PASS: Kafka -> Rust -> Redis history -> RiskForge stub -> processed topic")
+        print("PASS: exact replay returns cached response without a second scoring operation")
+        print("PASS: changed payload with reused idempotency key -> HTTP 409 DLQ")
         print("PASS: same-timestamp transactions do not influence one another")
         print("PASS: permanent RiskForge 422 -> dead-letter topic")
         print("PASS: out-of-order TransactionDT -> dead-letter before inference")

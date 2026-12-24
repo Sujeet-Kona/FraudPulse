@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 from typing import Literal
 from contextlib import asynccontextmanager
@@ -148,8 +149,13 @@ def create_app(
     ``audit_store`` exists so a test can supply a double. In production it is
     ``None`` and the PostgreSQL repository is built from the environment.
     """
-    resolved = (
-        Path(artifact_path) if artifact_path is not None else DEFAULT_ARTIFACT_PATH
+    configured_artifact = os.environ.get("RISKFORGE_ARTIFACT_PATH")
+    resolved = Path(
+        artifact_path
+        if artifact_path is not None
+        else configured_artifact
+        if configured_artifact
+        else DEFAULT_ARTIFACT_PATH
     )
 
     @asynccontextmanager

@@ -20,7 +20,7 @@ interface Snapshot {
 }
 
 function fixture(action: "reset" | "seed" | "snapshot") {
-  return execFileSync("python", ["scripts/e2e_review_fixture.py", action], {
+  return execFileSync(process.env.RISKFORGE_PYTHON || "python", ["scripts/e2e_review_fixture.py", action], {
     cwd: root,
     env: process.env,
     encoding: "utf8",
