@@ -106,6 +106,42 @@ async fn history_source_exceeds_limit(
     Ok(false)
 }
 
+fn is_out_of_order(transaction_dt: i64, last_seen: Option<i64>) -> bool {
+    last_seen.is_some_and(|last| transaction_dt < last)
+}
+
+async fn reject_out_of_order_timestamp(
+    conn: &mut redis::aio::Connection,
+    tx: &Map<String, Value>,
+) -> Result<bool> {
+    const WATERMARK_KEY: &str = "riskforge:v1:transaction_dt_watermark";
+    let current = required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
+    let last_seen: Option<i64> = conn
+        .get(WATERMARK_KEY)
+        .await
+        .context("reading the global TransactionDT watermark")?;
+    Ok(is_out_of_order(current, last_seen))
+}
+
+async fn advance_timestamp_watermark(
+    conn: &mut redis::aio::Connection,
+    tx: &Map<String, Value>,
+) -> Result<()> {
+    const WATERMARK_KEY: &str = "riskforge:v1:transaction_dt_watermark";
+    let current = required_i64(&Value::Object(tx.clone()), "TransactionDT")?;
+    let last_seen: Option<i64> = conn
+        .get(WATERMARK_KEY)
+        .await
+        .context("reading the global TransactionDT watermark")?;
+    if last_seen.is_none_or(|last| current > last) {
+        let _: () = conn
+            .set(WATERMARK_KEY, current)
+            .await
+            .context("advancing the global TransactionDT watermark")?;
+    }
+    Ok(())
+}
+
 async fn load_request_snapshot(
     conn: &mut redis::aio::Connection,
     snapshot_key: &str,
@@ -304,6 +340,16 @@ async fn main() -> Result<()> {
         let key = required_str(&Value::Object(tx.clone()), "TransactionID")?.to_owned();
         let snapshot_key = format!("riskforge:v1:request:{key}");
         let existing_snapshot = load_request_snapshot(&mut redis_conn, &snapshot_key).await?;
+        // A persisted snapshot identifies an event already admitted to the
+        // ordered stream; retries must bypass the watermark check even if the
+        // watermark advanced before a later publish/commit failure.
+        if existing_snapshot.is_none()
+            && reject_out_of_order_timestamp(&mut redis_conn, tx).await?
+        {
+            dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
+                "TransactionDT is older than the last successfully scored event").await?;
+            continue;
+        }
         let request = if let Some(snapshot) = existing_snapshot {
             if snapshot.get("transaction") != Some(&Value::Object(tx.clone())) {
                 dead_letter(&producer, &consumer, &message, &dead_letter_topic, payload,
@@ -359,6 +405,11 @@ async fn main() -> Result<()> {
             return Err(anyhow!("RiskForge returned an unknown decision band"));
         }
 
+        // Advance the monotonic timestamp watermark only after RiskForge
+        // returns a valid decision. The single input partition and single
+        // consumer serialize this check/update; retries reuse their snapshot.
+        advance_timestamp_watermark(&mut redis_conn, tx).await?;
+
         // Redis ZADD is idempotent for this serialized member. Persist history
         // before publishing so a Redis failure cannot follow a visible output.
         // If output publication fails, a retry excludes this event by the
@@ -403,6 +454,14 @@ mod tests {
                 "D2": null
             }
         })
+    }
+
+    #[test]
+    fn timestamp_watermark_rejects_older_events_but_allows_equal_and_newer() {
+        assert!(is_out_of_order(99, Some(100)));
+        assert!(!is_out_of_order(100, Some(100)));
+        assert!(!is_out_of_order(101, Some(100)));
+        assert!(!is_out_of_order(0, None));
     }
 
     #[test]
