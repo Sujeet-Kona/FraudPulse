@@ -16,14 +16,14 @@ The current Compose stack is a local development/demo environment, **not safe fo
 
 - The scoring endpoint `POST /v1/risk/score` does not require authentication.
 - Reviewer access uses one shared API key and one configured reviewer identity; there is no user/role management, key rotation workflow or per-user audit identity.
-- Compose exposes development service ports on host interfaces. Redis and Redpanda are configured without authentication/TLS; Grafana and PostgreSQL use development fallback credentials unless overridden.
+- The primary Compose file now binds published service ports to `127.0.0.1`, limiting host-published access to the local machine. This is a local-development safeguard, not service authentication or a substitute for network policy. Redis and Redpanda still have no authentication/TLS; Grafana and PostgreSQL use development fallback credentials unless overridden.
 - The stack does not configure TLS termination, a production ingress, request rate limiting, network policy or centralized secret management.
 - The Rust DLQ stores the original transaction payload as hex. Redis history and request snapshots also contain transaction data. Treat broker topics, Redis, logs and DLQ retention as sensitive.
 - Metrics endpoints are unauthenticated and expose operational metadata.
 
 ## Required safeguards before any shared deployment
 
-1. Put all services behind a private network and authenticated TLS ingress; do not publish Redis, Kafka, PostgreSQL or detector metrics publicly.
+1. Keep the primary Compose stack on loopback for local use. For any shared deployment, put services behind a private network and authenticated TLS ingress; do not publish Redis, Kafka, PostgreSQL or detector metrics publicly.
 2. Add authentication and authorization to the scoring API, and use per-user or service identities with rotation for reviewer operations.
 3. Remove development credential fallbacks; inject unique secrets through a secret manager.
 4. Configure network restrictions, rate limits, request/body limits and explicit CORS policy at the ingress/API boundary.
