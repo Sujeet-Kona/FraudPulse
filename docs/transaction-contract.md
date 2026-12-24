@@ -14,7 +14,7 @@ Each transaction event must use this envelope. Field names match RiskForge's API
   "schema_version": "riskforge-transaction-v1",
   "transaction": {
     "TransactionID": "txn-000001",
-    "TransactionDT": 1700000000,
+    "TransactionDT": 1000000,
     "TransactionAmt": 125.50,
     "card1": 123456,
     "addr1": 315.0,
@@ -68,7 +68,7 @@ For a current timestamp `t`, the detector reads only:
 
 The upper bound is exclusive, so same-timestamp events cannot see one another and a retry cannot include its own event in its history. Card and address histories are unioned and deduplicated by `TransactionID`.
 
-**The input topic must have exactly one partition.** Compose creates `raw-transactions` with one partition and the Rust detector checks this at startup. The demo generator and CSV publisher use one fixed Kafka key. This preserves Kafka arrival order, but does not itself guarantee that `TransactionDT` values are non-decreasing. Producers must publish events in non-decreasing `TransactionDT` order; the current Rust detector does not independently reject a late/out-of-order timestamp. This is a known limitation for arbitrary external producers. The current design does not claim horizontally scalable multi-partition history correctness.
+**The input topic must have exactly one partition.** Compose creates `raw-transactions` with one partition and the Rust detector checks this at startup. The detector maintains a Redis-backed global `TransactionDT` watermark for successfully scored events. A new event with a timestamp lower than that watermark is dead-lettered before inference; equal timestamps are allowed and remain mutually invisible to one another under the strict-prior query. The watermark advances only after RiskForge returns a valid decision. A previously persisted request snapshot bypasses the late-event check so a retry after inference, output publication or offset-commit failure can reuse its original request safely. The single partition and single consumer serialize watermark checks and updates; this is not a multi-partition or multi-consumer ordering guarantee. Producers should still publish non-decreasing timestamps. Replaying older events while retaining Redis state will send them to the DLQ; clear or restore the corresponding stream state deliberately before a full historical replay.
 
 RiskForge rejects requests containing more than 2,000 history rows. FraudPulse checks each Redis source before loading it, then checks the deduplicated union. It dead-letters an over-limit event rather than silently truncating history and changing model features.
 
@@ -109,6 +109,7 @@ Before deployment readiness can be claimed, verify:
 1. Contract validation rejects missing required fields, unknown fields, invalid types, non-finite values and transaction IDs over 64 characters.
 2. Optional categorical and C/D missing values remain missing.
 3. Redis history excludes current and future timestamps and matches RiskForge's exact lower-boundary behavior.
+4. The Redis timestamp watermark allows equal timestamps, rejects older new events, and does not reject a retry with an already persisted request snapshot.
 4. Same-timestamp events cannot see one another.
 5. Card and address histories are deduplicated.
 6. Missing address values do not collapse unrelated transactions into a shared address key.
@@ -125,11 +126,11 @@ Before deployment readiness can be claimed, verify:
 The integration branch contains:
 
 - The exact 156-file RiskForge source snapshot under `riskforge/`, imported from commit `86a6510219bae7b9b3ea2782c7a14f99243ec8c8`.
-- The original FraudPulse Rust detector and Python transport validator, extended with transaction ID limits, single-partition enforcement, request snapshots, history bounds and permanent API error handling.
+- The original FraudPulse Rust detector and Python transport validator, extended with transaction ID limits, single-partition enforcement, a Redis-backed monotonic timestamp watermark, request snapshots, history bounds and permanent API error handling.
 - Local RiskForge API and frontend Docker builds, with an Nginx same-origin proxy.
 - Opt-in synthetic generation, bounded CSV publishing, a stream observer and provisioned Prometheus/Grafana monitoring.
 - Separate RiskForge CI for backend tests, PostgreSQL migrations, frontend tests/build and browser review E2E, plus FraudPulse image-build CI.
 
-At current head `1a958e9ed6826ec3b3842f1efeca013de03ecf8b`, both GitHub Actions workflows pass: FraudPulse contract tests, Rust tests, real Redpanda/Redis integration smoke, Compose validation and all service-image builds; RiskForge backend/migration tests, frontend tests/build and browser review E2E.
+The latest verified GitHub Actions runs for the prior integration head passed all eight jobs: FraudPulse contract tests, Rust tests, Redpanda/Redis integration smoke, Compose validation and all service-image builds; RiskForge backend/migration tests, frontend tests/build and browser review E2E. The timestamp-watermark change must pass its own new-head CI run before it is considered verified.
 
 An integration smoke suite starts real Redpanda and Redis with a deterministic RiskForge HTTP stub. It verifies processed output, card/address history inclusion and permanent-422 dead-lettering through the Rust detector. This does not verify the actual RiskForge model or serving artifact. Still outstanding: full Compose startup with the authorized artifact, real RiskForge inference, ALLOW/REVIEW/BLOCK behavior, and offline/API parity. Do not describe this project as deployment-ready until those checks pass.
