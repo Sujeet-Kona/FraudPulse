@@ -135,7 +135,7 @@ You can configure `TRANSACTIONS_PER_SECOND`, `SYNTHETIC_ANOMALY_RATE`, `TRANSACT
 
 ## Model artifact
 
-The serving artifact is intentionally not committed. Compose mounts the locally supplied artifact read-only and passes the expected SHA-256:
+The serving artifact is intentionally not committed. The artifact supplied for this review was independently checked and its SHA-256 matched the expected value below. This verifies file identity only; it does not establish successful model deserialization, inference, or end-to-end Compose acceptance. Compose mounts the locally supplied artifact read-only and passes the expected SHA-256:
 
 `b6dd06fd9b5770e74ab1f02415a93c74ba2cbb3b7c4ab97aa3f66123959f77ca`
 
@@ -147,6 +147,7 @@ The RiskForge container refuses to start if the artifact is absent or its hash d
 - Its integration-smoke job starts real Redpanda and Redis with a deterministic RiskForge HTTP stub, then checks processed output, point-in-time Redis history and permanent-422 dead-lettering.
 - `.github/workflows/riskforge-ci.yml` adds the imported RiskForge backend tests, PostgreSQL migrations, frontend unit tests/build and browser review E2E.
 - The new generator tests validate the event schema and timestamp behavior.
+- Latest verified head at this review: `d4e9a733c5e305d211812d282e927ca5d46ba631`; both FraudPulse CI (`51504237038`) and RiskForge integrated CI (`51504237047`) completed successfully, covering all **8/8 jobs**.
 
 Passing CI is necessary but not sufficient. The stubbed integration test does not validate the actual RiskForge model artifact. Full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity must still be verified before deployment readiness is claimed.
 
