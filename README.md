@@ -2,7 +2,7 @@
 
 FraudPulse is a streaming fraud-risk engineering project that combines a Kafka-compatible event pipeline with the complete RiskForge research and inference codebase.
 
-> **Status: source integration in progress.** The full RiskForge source snapshot has been imported and the original streaming architecture has been adapted around RiskForge's strict event contract. Docker builds and end-to-end runtime behavior still require CI and local verification. This is not yet a production-readiness claim.
+> **Status: integrated engineering prototype; real-model acceptance pending.** The full RiskForge source snapshot has been imported and the streaming integration has passed the current GitHub CI suite, including Docker image builds and a Redpanda/Redis contract smoke test using a deterministic RiskForge HTTP stub. The real serving artifact, real-model inference, offline/API parity and full local Compose acceptance have not been verified. This is not a production-readiness claim.
 
 ## Architecture
 
@@ -150,4 +150,4 @@ The RiskForge container refuses to start if the artifact is absent or its hash d
 
 Passing CI is necessary but not sufficient. The stubbed integration test does not validate the actual RiskForge model artifact. Full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity must still be verified before deployment readiness is claimed.
 
-See [docs/transaction-contract.md](docs/transaction-contract.md), [docs/INTEGRATION_MANIFEST.md](docs/INTEGRATION_MANIFEST.md), [docs/ML_VALIDATION_REPORT.md](docs/ML_VALIDATION_REPORT.md), [docs/RELIABILITY_AND_FAILURE_MODES.md](docs/RELIABILITY_AND_FAILURE_MODES.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) and [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) for implementation details, evaluation evidence, known limits and deployment boundaries.
+See [docs/transaction-contract.md](docs/transaction-contract.md), [docs/INTEGRATION_MANIFEST.md](docs/INTEGRATION_MANIFEST.md), [docs/ML_VALIDATION_REPORT.md](docs/ML_VALIDATION_REPORT.md), [docs/RELIABILITY_AND_FAILURE_MODES.md](docs/RELIABILITY_AND_FAILURE_MODES.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) and [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) for implementation details, evaluation evidence, known limits and deployment boundaries.
