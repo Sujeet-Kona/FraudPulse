@@ -150,4 +150,4 @@ The RiskForge container refuses to start if the artifact is absent or its hash d
 
 Passing CI is necessary but not sufficient. The stubbed integration test does not validate the actual RiskForge model artifact. Full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity must still be verified before deployment readiness is claimed.
 
-See [docs/transaction-contract.md](docs/transaction-contract.md) and [docs/INTEGRATION_MANIFEST.md](docs/INTEGRATION_MANIFEST.md) for implementation and provenance details.
+See [docs/transaction-contract.md](docs/transaction-contract.md), [docs/INTEGRATION_MANIFEST.md](docs/INTEGRATION_MANIFEST.md), [docs/RELIABILITY_AND_FAILURE_MODES.md](docs/RELIABILITY_AND_FAILURE_MODES.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) for implementation details, known limits and deployment boundaries.
