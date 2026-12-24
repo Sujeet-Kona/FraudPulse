@@ -147,7 +147,9 @@ The RiskForge container refuses to start if the artifact is absent or its hash d
 - Its integration-smoke job starts real Redpanda and Redis with a deterministic RiskForge HTTP stub, then checks processed output, point-in-time Redis history and permanent-422 dead-lettering.
 - `.github/workflows/riskforge-ci.yml` adds the imported RiskForge backend tests, PostgreSQL migrations, frontend unit tests/build and browser review E2E.
 - The new generator tests validate the event schema and timestamp behavior.
-- Latest verified head at this review: `d4e9a733c5e305d211812d282e927ca5d46ba631`; both FraudPulse CI (`51504237038`) and RiskForge integrated CI (`51504237047`) completed successfully, covering all **8/8 jobs**.
+- The previously verified application-code head `d4e9a733c5e305d211812d282e927ca5d46ba631` passed both workflows (8/8 jobs). Later changes add generated-and-locked Rust dependency resolution and loopback-only host port bindings; those changes are validated by CI on the current branch head before they are treated as verified.
+
+The primary Compose file binds published service ports to `127.0.0.1` for local-only host access. This does not add service authentication or TLS; see [docs/SECURITY.md](docs/SECURITY.md).
 
 Passing CI is necessary but not sufficient. The stubbed integration test does not validate the actual RiskForge model artifact. Full Compose startup with the authorized artifact, real RiskForge inference and offline/API parity must still be verified before deployment readiness is claimed.
 
