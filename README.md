@@ -81,7 +81,7 @@ Input Kafka values use this JSON envelope:
 
 ## Processing flow
 
-1. The Rust detector consumes `raw-transactions`, which Compose creates with exactly one partition. The single partition preserves global event order across card and address entities; the detector refuses to start if the topic has a different partition count.
+1. The Rust detector consumes `raw-transactions`, which Compose creates with exactly one partition. The detector refuses to start if the topic has a different partition count and uses a Redis-backed watermark to dead-letter newly arriving events older than the last successfully scored `TransactionDT`. Equal timestamps are allowed; retries with a persisted request snapshot bypass the late-event check.
 2. It validates the versioned event contract.
 3. It loads the preceding 24 hours from Redis sorted sets keyed by card and address, excludes the current timestamp, and deduplicates by transaction ID.
 4. It sends the current transaction and prior history to RiskForge `POST /v1/risk/score`.
