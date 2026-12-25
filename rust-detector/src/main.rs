@@ -1,8 +1,8 @@
 use anyhow::{anyhow, Context, Result};
 use lazy_static::lazy_static;
 use prometheus::{
-    register_counter, register_histogram, register_int_counter_vec, Counter, Encoder, Histogram,
-    IntCounterVec, TextEncoder,
+    register_counter, register_histogram, register_histogram_vec, register_int_counter_vec,
+    Counter, Encoder, Histogram, HistogramVec, IntCounterVec, TextEncoder,
 };
 use rdkafka::{
     config::ClientConfig,
@@ -25,7 +25,20 @@ lazy_static! {
     static ref TX_SCORED: Counter = register_counter!("transactions_scored_total", "Transactions successfully scored by RiskForge").unwrap();
     static ref TX_DEAD_LETTERED: Counter = register_counter!("transactions_dead_lettered_total", "Malformed input events and permanent RiskForge rejections isolated in the dead-letter topic").unwrap();
     static ref DECISIONS: IntCounterVec = register_int_counter_vec!("risk_decisions_total", "RiskForge decisions by band", &["decision"]).unwrap();
-    static ref PROCESSING_TIME: Histogram = register_histogram!("transaction_processing_seconds", "End-to-end detector processing time").unwrap();
+    static ref PROCESSING_TIME: Histogram = register_histogram!("transaction_processing_seconds", "Event processing duration through output publication, measured before offset commit").unwrap();
+    static ref RISKFORGE_HTTP_TIME: Histogram = register_histogram!(
+        "detector_riskforge_http_request_seconds",
+        "RiskForge HTTP request duration until response headers or transport error"
+    ).unwrap();
+    static ref KAFKA_PUBLISH_TIME: HistogramVec = register_histogram_vec!(
+        "detector_kafka_publish_seconds",
+        "Kafka publish acknowledgement duration",
+        &["destination"]
+    ).unwrap();
+    static ref SNAPSHOT_REPLAYS: Counter = register_counter!(
+        "detector_request_snapshot_replays_total",
+        "Consumed events that reused an existing persisted request snapshot"
+    ).unwrap();
 }
 
 const SCHEMA_VERSION: &str = "riskforge-transaction-v1";
@@ -326,15 +339,19 @@ async fn dead_letter(
         "raw_payload_hex": hex_encode(payload),
     });
     let encoded = serde_json::to_vec(&record)?;
-    producer
+    let publish_started = Instant::now();
+    let publish_result = producer
         .send(
             FutureRecord::to(topic)
                 .key("invalid-event")
                 .payload(&encoded),
             Duration::from_secs(5),
         )
-        .await
-        .map_err(|(error, _)| anyhow!("dead-letter publish failed: {error}"))?;
+        .await;
+    KAFKA_PUBLISH_TIME
+        .with_label_values(&["dead_letter"])
+        .observe(publish_started.elapsed().as_secs_f64());
+    publish_result.map_err(|(error, _)| anyhow!("dead-letter publish failed: {error}"))?;
     consumer.commit_message(message, CommitMode::Sync)?;
     TX_DEAD_LETTERED.inc();
     Ok(())
@@ -348,6 +365,11 @@ async fn main() -> Result<()> {
     let _ = &*TX_SCORED;
     let _ = &*TX_DEAD_LETTERED;
     let _ = &*PROCESSING_TIME;
+    let _ = &*RISKFORGE_HTTP_TIME;
+    let _ = &*KAFKA_PUBLISH_TIME;
+    let _ = KAFKA_PUBLISH_TIME.with_label_values(&["output"]);
+    let _ = KAFKA_PUBLISH_TIME.with_label_values(&["dead_letter"]);
+    let _ = &*SNAPSHOT_REPLAYS;
 
     for decision in ["ALLOW", "REVIEW", "BLOCK"] {
         let _ = DECISIONS.with_label_values(&[decision]);
@@ -442,6 +464,9 @@ async fn main() -> Result<()> {
         let key = required_str(&Value::Object(tx.clone()), "TransactionID")?.to_owned();
         let snapshot_key = format!("riskforge:v1:request:{key}");
         let existing_snapshot = load_request_snapshot(&mut redis_conn, &snapshot_key).await?;
+        if existing_snapshot.is_some() {
+            SNAPSHOT_REPLAYS.inc();
+        }
         // A persisted snapshot identifies an event already admitted to the
         // ordered stream; retries must bypass the watermark check even if the
         // watermark advanced before a later publish/commit failure.
@@ -519,13 +544,15 @@ async fn main() -> Result<()> {
         };
 
         let idempotency_key = format!("fraudpulse-{}", key);
-        let response = http
+        let http_started = Instant::now();
+        let response_result = http
             .post(&riskforge_url)
             .header("Idempotency-Key", idempotency_key)
             .json(&request)
             .send()
-            .await
-            .context("RiskForge inference request failed")?;
+            .await;
+        RISKFORGE_HTTP_TIME.observe(http_started.elapsed().as_secs_f64());
+        let response = response_result.context("RiskForge inference request failed")?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -570,15 +597,19 @@ async fn main() -> Result<()> {
 
         let mut result = event.clone();
         result["risk_assessment"] = assessment;
-        producer
+        let publish_started = Instant::now();
+        let publish_result = producer
             .send(
                 FutureRecord::to(&output)
                     .key(&key)
                     .payload(&serde_json::to_vec(&result)?),
                 Duration::from_secs(5),
             )
-            .await
-            .map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
+            .await;
+        KAFKA_PUBLISH_TIME
+            .with_label_values(&["output"])
+            .observe(publish_started.elapsed().as_secs_f64());
+        publish_result.map_err(|(error, _)| anyhow!("Kafka output publish failed: {error}"))?;
 
         TX_SCORED.inc();
         DECISIONS.with_label_values(&[&decision]).inc();
