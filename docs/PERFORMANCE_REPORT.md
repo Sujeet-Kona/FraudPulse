@@ -1,6 +1,96 @@
 # Performance report
 
-**Status: not measured for the integrated FraudPulse runtime.** No throughput, latency, CPU, memory, Kafka-lag or real-model inference figures are claimed in this report. CI image builds and the contract smoke test are correctness checks, not performance benchmarks.
+**Status: controlled local real-model streaming benchmark completed; full performance characterization remains incomplete.**
+
+A controlled 360-event benchmark was executed against the integrated local FraudPulse runtime on 2026-12-25. The Rust detector called the RiskForge scoring API, with the mounted serving artifact verified against its configured SHA-256. This is a short rate-controlled test, not a sustained-load or production-capacity benchmark.
+
+## Controlled local streaming benchmark
+
+### Test provenance
+
+| Property | Recorded value |
+|---|---|
+| Repository HEAD recorded after benchmark | `daed14cba43432ce930a2b1844530e8516c8e759` |
+| Benchmark date | 2026-12-25 |
+| Test events | 360 synthetic transactions |
+| Batch design | 40 events × 3 repetitions × 3 rates |
+| Requested input rates | 2, 5 and 10 events/second |
+| Detector | Rust streaming detector |
+| Scoring service | Integrated RiskForge API |
+| Model version | `xgb-001` |
+| Feature version | `behavioral-v1` |
+| Model artifact SHA-256 | `b6dd06fd9b5770e74ab1f02415a93c74ba2cbb3b7c4ab97aa3f66123959f77ca` |
+| Artifact verification | Host file, container mount and configured SHA-256 matched |
+| Kafka-compatible broker | Redpanda `v24.3.7` |
+| Redis | `7.4-alpine` |
+| Python producer | Python 3.13.9, confluent-kafka 2.16.2 |
+
+Host CPU, RAM, OS details, container image digests and complete dependency lock versions were not recorded as part of this run.
+
+### Results
+
+| Requested rate | Events scored | DLQ | Median end-to-end throughput | Median detector processing average |
+|---:|---:|---:|---:|---:|
+| 2 events/s | 120/120 | 0 | 2.029 events/s | 48.164 ms |
+| 5 events/s | 120/120 | 0 | 4.991 events/s | 48.841 ms |
+| 10 events/s | 120/120 | 0 | 9.720 events/s | 34.143 ms |
+| **Total** | **360/360** | **0** | — | — |
+
+Throughput is measured from the start of publishing a batch until the detector counters show that all events have been scored. It includes producer scheduling, publishing and detector completion; it is not an isolated detector-capacity measurement.
+
+Detector processing averages come from per-batch deltas of the Prometheus `transaction_processing_seconds` histogram. This metric covers the detector's processing path, including Redis and RiskForge HTTP interaction and Kafka output publishing. It is not model-only inference latency.
+
+### Histogram p95 bucket observations
+
+| Requested rate | Observed p95 bucket upper bound |
+|---:|---:|
+| 2 events/s | <= 100 ms |
+| 5 events/s | <= 100 ms |
+| 10 events/s | <= 50 ms |
+
+These are histogram bucket upper bounds, not exact p95 estimates. Exact p50, p95 and p99 values cannot be recovered from the currently configured histogram buckets.
+
+### Decision distribution
+
+| Decision | Count |
+|---|---:|
+| ALLOW | 97 |
+| REVIEW | 65 |
+| BLOCK | 198 |
+| **Total** | **360** |
+
+These are model decisions on synthetic transactions. The generator's anomaly-injection probability is not a ground-truth fraud label. These counts must not be interpreted as fraud precision, recall, F1 or classification accuracy.
+
+### Validation checks
+
+- All nine batches completed.
+- All 360 published events were received and scored.
+- Zero benchmark events were dead-lettered.
+- Per-batch received, scored and DLQ counters reconciled.
+- Decision counter totals matched scored-event deltas.
+- Histogram observation counts matched scored-event deltas.
+- Generated transaction timestamps were placed above the existing Redis watermark.
+- The Redis watermark and Kafka state were not reset for this benchmark.
+- The serving artifact checksum matched on the host and inside the RiskForge container.
+
+### Limitations
+
+This benchmark does not establish maximum throughput, sustained-load capacity, production scalability or behavior under concurrent detector consumers.
+
+The following measurements remain outstanding:
+
+- Sustained-load and recovery testing.
+- Exact end-to-end per-event latency and exact p50/p95/p99.
+- CPU, memory and Redis resource utilization during load.
+- Kafka consumer lag and broker resource utilization.
+- Dedicated RiskForge HTTP and model-only inference latency.
+- Retry, duplicate-output and transient-failure rates under load.
+- Database and review-UI performance.
+- Reproducible host and container environment metadata.
+
+The tested rates are controlled input rates, not saturation points. No production-capacity estimate should be inferred from this local test.
+
+
 
 ## What must be measured
 
