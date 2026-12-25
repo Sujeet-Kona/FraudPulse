@@ -15,15 +15,28 @@ services:
       - --advertise-kafka-addr
       - internal://redpanda:9092,external://localhost:19092
     ports:
-      - "19092:19092"
+      - "127.0.0.1:19092:19092"
     volumes:
       - redpanda_data:/var/lib/redpanda/data
+
+  redpanda-topic-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.7
+    depends_on:
+      - redpanda
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until rpk cluster info --brokers redpanda:9092 >/dev/null 2>&1; do sleep 2; done
+        rpk topic describe raw-transactions --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create raw-transactions --brokers redpanda:9092 --partitions 1 --replicas 1
+        rpk topic describe processed-transactions --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create processed-transactions --brokers redpanda:9092 --partitions 1 --replicas 1
+        rpk topic describe fraudpulse-dead-letter --brokers redpanda:9092 >/dev/null 2>&1 || rpk topic create fraudpulse-dead-letter --brokers redpanda:9092 --partitions 1 --replicas 1
+    restart: "no"
 
   redis:
     image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -50,18 +63,18 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.riskforge
-      args:
-        RISKFORGE_REF: 86a6510219bae7b9b3ea2782c7a14f99243ec8c8
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-riskforge}:${POSTGRES_PASSWORD:-riskforge}@riskforge-db:5432/${POSTGRES_DB:-riskforge}
       RISKFORGE_ARTIFACT_SHA256: b6dd06fd9b5770e74ab1f02415a93c74ba2cbb3b7c4ab97aa3f66123959f77ca
+      RISKFORGE_REVIEWER_API_KEY: ${RISKFORGE_REVIEWER_API_KEY:-}
+      RISKFORGE_REVIEWER_ID: ${RISKFORGE_REVIEWER_ID:-local-reviewer}
     volumes:
       - ./artifacts/serving/riskforge_serving_artifact.joblib:/opt/riskforge/artifacts/serving/riskforge_serving_artifact.joblib:ro
     depends_on:
       riskforge-db:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
@@ -87,8 +100,53 @@ services:
         condition: service_healthy
       redpanda:
         condition: service_started
+      redpanda-topic-init:
+        condition: service_completed_successfully
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
+    restart: unless-stopped
+
+  riskforge-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      riskforge:
+        condition: service_healthy
+    restart: unless-stopped
+
+  transaction-generator:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile.generator
+    environment:
+      KAFKA_BROKER: redpanda:9092
+      KAFKA_TOPIC: raw-transactions
+      TRANSACTIONS_PER_SECOND: ${TRANSACTIONS_PER_SECOND:-2}
+      SYNTHETIC_ANOMALY_RATE: ${SYNTHETIC_ANOMALY_RATE:-0.05}
+      TRANSACTION_COUNT: ${TRANSACTION_COUNT:-0}
+      GENERATOR_SEED: ${GENERATOR_SEED:-2026}
+      GENERATOR_START_DT: ${GENERATOR_START_DT:-1000000}
+    depends_on:
+      redpanda-topic-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  stream-observer:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile.generator
+    command: ["python", "consume_stream.py"]
+    environment:
+      KAFKA_BROKER: redpanda:9092
+      CONSUMER_TOPICS: processed-transactions,fraudpulse-dead-letter
+    depends_on:
+      redpanda-topic-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   prometheus:
@@ -100,7 +158,7 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     depends_on:
       - detector
 
@@ -110,9 +168,11 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
 

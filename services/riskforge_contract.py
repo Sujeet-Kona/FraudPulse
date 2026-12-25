@@ -3,13 +3,14 @@
 This module deliberately has no model-loading or feature-engineering logic.
 It validates transport data only; RiskForge remains authoritative for features.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
 
 import math
 from typing import Any
 
 
 SCHEMA_VERSION = "riskforge-transaction-v1"
+MAX_TRANSACTION_ID_LENGTH = 64
 
 REQUIRED_FIELDS = {
     "TransactionID",
@@ -84,6 +85,8 @@ def validate_transaction_envelope(payload: Any) -> dict[str, Any]:
     txid = transaction["TransactionID"]
     if not isinstance(txid, str) or not txid.strip():
         raise ContractError("TransactionID must be a non-empty string")
+    if len(txid) > MAX_TRANSACTION_ID_LENGTH:
+        raise ContractError("TransactionID must be at most 64 characters")
 
     timestamp = transaction["TransactionDT"]
     if isinstance(timestamp, bool) or not isinstance(timestamp, int) or timestamp < 0:
@@ -98,9 +101,12 @@ def validate_transaction_envelope(payload: Any) -> dict[str, Any]:
         raise ContractError("card1 must be an integer, matching RiskForge's request schema")
 
     for field in OPTIONAL_CATEGORICAL_FIELDS:
-        if field in transaction and transaction[field] is not None:
-            if not isinstance(transaction[field], str):
-                raise ContractError(f"{field} must be a string or null")
+        if (
+            field in transaction
+            and transaction[field] is not None
+            and not isinstance(transaction[field], str)
+        ):
+            raise ContractError(f"{field} must be a string or null")
 
     for field in OPTIONAL_NUMERIC_FIELDS:
         if field in transaction:

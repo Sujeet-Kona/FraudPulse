@@ -1,8 +1,8 @@
 import unittest
 
 from services.riskforge_contract import (
-    ContractError,
     SCHEMA_VERSION,
+    ContractError,
     validate_transaction_envelope,
 )
 
@@ -104,6 +104,12 @@ class RiskForgeContractTests(unittest.TestCase):
         event = valid_event()
         event["transaction"]["TransactionID"] = "  "
         with self.assertRaises(ContractError):
+            validate_transaction_envelope(event)
+
+    def test_rejects_transaction_id_longer_than_riskforge_limit(self):
+        event = valid_event()
+        event["transaction"]["TransactionID"] = "x" * 65
+        with self.assertRaisesRegex(ContractError, "at most 64 characters"):
             validate_transaction_envelope(event)
 
     def test_rejects_non_integer_card1(self):

@@ -5,6 +5,13 @@ on:
     branches: ["**"]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
 jobs:
   contract-tests:
     runs-on: ubuntu-latest
@@ -13,6 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Ruff
+        run: python -m pip install ruff==0.17.3
+      - name: Lint FraudPulse Python tools and tests
+        run: python -m ruff check services stream-tools tests scripts/install_riskforge_artifact.py
       - name: Run dependency-free contract tests
         run: python -m unittest discover -s tests -v
 
@@ -23,14 +34,84 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build tools
         run: sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libssl-dev
-      - name: Check Rust detector
-        run: cargo check --manifest-path rust-detector/Cargo.toml
-      - name: Run Rust tests
-        run: cargo test --manifest-path rust-detector/Cargo.toml
+      # Generate the lockfile only for the initial bootstrap. Once committed,
+      # keep it untouched so --locked validates the exact reviewed resolution.
+      - name: Detect committed Cargo.lock
+        id: cargo-lock
+        run: |
+          if test -s rust-detector/Cargo.lock; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate Cargo.lock during initial bootstrap
+        if: steps.cargo-lock.outputs.exists == 'false'
+        run: cargo generate-lockfile --manifest-path rust-detector/Cargo.toml
+      - name: Verify Cargo.lock exists
+        run: test -s rust-detector/Cargo.lock
+      - name: Publish resolved Cargo.lock for repository check-in
+        uses: actions/upload-artifact@v4
+        with:
+          name: fraudpulse-cargo-lockfile
+          path: rust-detector/Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
+      - name: Check Rust detector with locked dependencies
+        run: cargo check --locked --manifest-path rust-detector/Cargo.toml
+      - name: Run Rust tests with locked dependencies
+        run: cargo test --locked --manifest-path rust-detector/Cargo.toml
+      - name: Commit bootstrapped Cargo.lock to the branch
+        if: github.event_name == 'push' && steps.cargo-lock.outputs.exists == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust-detector/Cargo.lock
+          git commit -m "build: lock Rust detector dependencies"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
   compose-config:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Docker Compose configuration
+      - name: Validate main Docker Compose configuration
         run: docker compose config --quiet
+      - name: Validate integration Docker Compose configuration
+        run: docker compose -f docker-compose.integration.yml config --quiet
+      - name: Validate provisioned Grafana dashboard JSON
+        run: python -c "import json; json.load(open('monitoring/grafana/dashboards/fraudpulse-overview.json', encoding='utf-8'))"
+
+  docker-builds:
+    name: Build all FraudPulse service images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rust detector image
+        run: docker build --pull -f Dockerfile.detector -t fraudpulse-detector:ci .
+      - name: Build local RiskForge API image
+        run: docker build --pull -f Dockerfile.riskforge -t fraudpulse-riskforge:ci .
+      - name: Build RiskForge frontend image
+        run: docker build --pull -f Dockerfile.frontend -t fraudpulse-frontend:ci .
+      - name: Build streaming demo tools image
+        run: docker build --pull -f Dockerfile.generator -t fraudpulse-stream-tools:ci .
+
+  integration-smoke:
+    name: Kafka, Redis and RiskForge contract integration smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Kafka test client
+        run: python -m pip install -r stream-tools/requirements.txt
+      - name: Start isolated integration stack
+        run: docker compose -f docker-compose.integration.yml up -d --build
+      - name: Verify processed output, Redis history and permanent-error DLQ
+        run: python tests/integration/run_stream_smoke.py
+      - name: Collect integration logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.integration.yml logs --no-color
+      - name: Stop integration stack
+        if: always()
+        run: docker compose -f docker-compose.integration.yml down -v

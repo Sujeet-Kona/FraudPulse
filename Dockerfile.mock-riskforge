@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY tests/integration/mock_riskforge.py ./mock_riskforge.py
+EXPOSE 8000
+CMD ["python", "mock_riskforge.py"]

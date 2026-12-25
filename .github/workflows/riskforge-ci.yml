@@ -1,0 +1,129 @@
+name: RiskForge integrated CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: RiskForge backend, migrations, and tests
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://riskforge:riskforge@localhost:5432/riskforge
+      RISKFORGE_REQUIRE_POSTGRES: "1"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: riskforge
+          POSTGRES_USER: riskforge
+          POSTGRES_PASSWORD: riskforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U riskforge -d riskforge"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: riskforge/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r riskforge/requirements.txt
+          python -m pip install ruff==0.17.3
+      - name: Lint RiskForge source
+        working-directory: riskforge
+        run: python -m ruff check .
+      - name: Compile RiskForge Python source
+        run: python -m compileall -q riskforge
+      - name: Apply database migrations
+        working-directory: riskforge
+        run: alembic upgrade head
+      - name: Check migration consistency
+        working-directory: riskforge
+        run: alembic check
+      - name: Run RiskForge backend tests
+        working-directory: riskforge
+        run: python -m pytest -q
+
+  frontend:
+    name: RiskForge dashboard tests and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: riskforge/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: riskforge/frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run frontend unit tests
+        run: npm test
+      - name: Type-check and build dashboard
+        run: npm run build
+
+  browser:
+    name: RiskForge review browser E2E
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://riskforge:riskforge@localhost:5432/riskforge_e2e
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: riskforge_e2e
+          POSTGRES_USER: riskforge
+          POSTGRES_PASSWORD: riskforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U riskforge -d riskforge_e2e"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: riskforge/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r riskforge/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: riskforge/frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: riskforge/frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install Playwright Chromium
+        working-directory: riskforge/frontend
+        run: npx playwright install --with-deps --no-shell chromium
+      - name: Apply database migrations
+        working-directory: riskforge
+        run: alembic upgrade head
+      - name: Run browser review E2E
+        working-directory: riskforge/frontend
+        run: |
+          npm run typecheck:e2e
+          npm run test:e2e

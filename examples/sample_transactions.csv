@@ -1,0 +1,4 @@
+TransactionID,TransactionDT,TransactionAmt,card1,addr1,addr2,ProductCD,card6,P_emaildomain,R_emaildomain,C1,C2,C11,C13,D2,D3,D4,D8,D10,D11,D15
+demo-txn-0001,1000000,42.50,123456,315,87,W,debit,gmail.com,gmail.com,1,1,2,1,0,0,0,0,0,0,0
+demo-txn-0002,1000001,47.25,123456,315,87,W,debit,gmail.com,gmail.com,2,2,2,2,1,1,1,1,1,1,1
+demo-txn-0003,1000002,520.00,123456,315,87,C,credit,outlook.com,gmail.com,3,3,4,3,2,2,2,2,2,2,2
