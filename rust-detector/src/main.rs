@@ -342,6 +342,17 @@ async fn dead_letter(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Register metric collectors and decision series before the first
+    // Kafka message so Prometheus can scrape zero-valued metrics at startup.
+    let _ = &*TX_RECEIVED;
+    let _ = &*TX_SCORED;
+    let _ = &*TX_DEAD_LETTERED;
+    let _ = &*PROCESSING_TIME;
+
+    for decision in ["ALLOW", "REVIEW", "BLOCK"] {
+        let _ = DECISIONS.with_label_values(&[decision]);
+    }
+
     let metrics_route = warp::path("metrics").map(|| {
         let encoder = TextEncoder::new();
         let mut buffer = Vec::new();
